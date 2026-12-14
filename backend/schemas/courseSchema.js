@@ -31,3 +31,27 @@ export const updateLessonVideoSchema = z.object({
 export const addSubtopicsSchema = z.object({
   subtopics: z.array(z.string().min(1)),
 });
+
+const positiveIdSchema = z
+  .string()
+  .regex(/^[1-9]\d*$/, "ID must be a positive integer")
+  .transform(Number)
+  .refine(Number.isSafeInteger, "Invalid ID");
+
+export const courseIdParamsSchema = z.object({
+  id: positiveIdSchema,
+});
+
+export const courseOnlyParamsSchema = z.object({
+  courseId: positiveIdSchema,
+});
+
+export const courseModuleParamsSchema = z.object({
+  courseId: positiveIdSchema,
+  moduleId: positiveIdSchema,
+});
+
+export const courseLessonParamsSchema = z.object({
+  courseId: positiveIdSchema,
+  lessonId: positiveIdSchema,
+});

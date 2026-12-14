@@ -67,3 +67,9 @@ backend/config/serviceAccountKey.json
 # Local Scripts
 # =====================
 start_ai.bat
+
+# Local Python virtual environment
+/ai_venv/
+
+# Generated uploaded images
+/backend/uploads/*.jpeg

@@ -26,6 +26,10 @@ import {
   editReplySchema,
   reportContentSchema,
   moderateReportSchema,
+  communityPostParamsSchema,
+  communityCourseParamsSchema,
+  communityReportParamsSchema,
+  communityReplyParamsSchema,
 } from "../schemas/communitySchema.js";
 
 const router = express.Router();
@@ -34,7 +38,15 @@ const router = express.Router();
    REPORTS / MODERATION (must be before /:id routes)
 ======================= */
 router.get("/reports", protect, admin, getReports);
-router.put("/reports/:reportId", protect, admin, validate(moderateReportSchema), moderateReport);
+
+router.put(
+  "/reports/:reportId",
+  protect,
+  admin,
+  validate(communityReportParamsSchema, "params"),
+  validate(moderateReportSchema),
+  moderateReport
+);
 
 /* =======================
    COURSE COMMUNITY
@@ -46,25 +58,86 @@ router.get("/courses", protect, getCourseCommunityStats);
 router.get("/course-posts", protect, getAllCoursePosts);
 
 // Get posts for a specific course
-router.get("/course/:courseId", protect, getCourseDiscussions);
+router.get(
+  "/course/:courseId",
+  protect,
+  validate(communityCourseParamsSchema, "params"),
+  getCourseDiscussions
+);
 
 /* =======================
    GLOBAL COMMUNITY
 ======================= */
 router.get("/global", protect, getGlobalDiscussions);
 
-/* =======================
-   CRUD
-======================= */
 router.post("/", protect, validate(createPostSchema), createCommunityPost);
-router.put("/:id", protect, validate(editPostSchema), editCommunityPost);
-router.delete("/:id", protect, deleteCommunityPost);
-router.put("/:id/like", protect, likeCommunityPost);
-router.put("/:id/dislike", protect, dislikeCommunityPost);
-router.post("/:id/reply", protect, validate(replySchema), replyCommunityPost);
-router.put("/:id/reply/:replyId", protect, validate(editReplySchema), editReply);
-router.delete("/:id/reply/:replyId", protect, deleteReply);
-router.put("/:id/unhide", protect, admin, unhideContent);
-router.post("/:id/report", protect, validate(reportContentSchema), reportContent);
+
+router.put(
+  "/:id",
+  protect,
+  validate(communityPostParamsSchema, "params"),
+  validate(editPostSchema),
+  editCommunityPost
+);
+
+router.delete(
+  "/:id",
+  protect,
+  validate(communityPostParamsSchema, "params"),
+  deleteCommunityPost
+);
+
+router.put(
+  "/:id/like",
+  protect,
+  validate(communityPostParamsSchema, "params"),
+  likeCommunityPost
+);
+
+router.put(
+  "/:id/dislike",
+  protect,
+  validate(communityPostParamsSchema, "params"),
+  dislikeCommunityPost
+);
+
+router.post(
+  "/:id/reply",
+  protect,
+  validate(communityPostParamsSchema, "params"),
+  validate(replySchema),
+  replyCommunityPost
+);
+
+router.put(
+  "/:id/reply/:replyId",
+  protect,
+  validate(communityReplyParamsSchema, "params"),
+  validate(editReplySchema),
+  editReply
+);
+
+router.delete(
+  "/:id/reply/:replyId",
+  protect,
+  validate(communityReplyParamsSchema, "params"),
+  deleteReply
+);
+
+router.put(
+  "/:id/unhide",
+  protect,
+  admin,
+  validate(communityPostParamsSchema, "params"),
+  unhideContent
+);
+
+router.post(
+  "/:id/report",
+  protect,
+  validate(communityPostParamsSchema, "params"),
+  validate(reportContentSchema),
+  reportContent
+);
 
 export default router;
