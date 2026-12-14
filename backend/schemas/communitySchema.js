@@ -75,3 +75,28 @@ export const reportContentSchema = z.object({
 export const moderateReportSchema = z.object({
   action: z.enum(["hidden", "deleted", "dismissed"]),
 });
+
+const uuidSchema = z.string().uuid("Invalid ID");
+
+const positiveCourseIdSchema = z.coerce
+  .number()
+  .int("Course ID must be an integer")
+  .positive("Course ID must be positive")
+  .safe("Invalid course ID");
+
+export const communityPostParamsSchema = z.object({
+  id: uuidSchema,
+});
+
+export const communityCourseParamsSchema = z.object({
+  courseId: positiveCourseIdSchema,
+});
+
+export const communityReportParamsSchema = z.object({
+  reportId: uuidSchema,
+});
+
+export const communityReplyParamsSchema = z.object({
+  id: uuidSchema,
+  replyId: uuidSchema,
+});

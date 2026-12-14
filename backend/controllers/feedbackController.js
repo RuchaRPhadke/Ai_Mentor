@@ -7,7 +7,7 @@ import { sequelize } from "../config/db.js";
 =========================== */
 export const submitFeedback = async (req, res) => {
   try {
-    const courseId = parseInt(req.params.courseId, 10);
+    const courseId = Number(req.params.courseId);
     const { rating, review } = req.body;
     const userId = req.user.id;
 
@@ -89,7 +89,7 @@ export const submitFeedback = async (req, res) => {
 =========================== */
 export const getCourseFeedback = async (req, res) => {
   try {
-    const courseId = parseInt(req.params.courseId, 10);
+    const courseId = req.params.courseId;
 
     const feedbacks = await CourseFeedback.findAll({
       where: { courseId },
@@ -136,7 +136,7 @@ export const getCourseFeedback = async (req, res) => {
 =========================== */
 export const getMyFeedback = async (req, res) => {
   try {
-    const courseId = parseInt(req.params.courseId, 10);
+    const courseId = req.params.courseId;
     const userId = req.user.id;
 
     const feedback = await CourseFeedback.findOne({ where: { courseId, userId } });
@@ -165,7 +165,7 @@ export const getMyFeedback = async (req, res) => {
 =========================== */
 export const deleteFeedback = async (req, res) => {
   try {
-    const courseId = parseInt(req.params.courseId, 10);
+    const courseId = req.params.courseId;
     const userId = req.user.id;
 
     const feedback = await CourseFeedback.findOne({ where: { courseId, userId } });

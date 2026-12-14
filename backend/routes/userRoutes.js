@@ -6,6 +6,7 @@ import { protect } from "../middleware/authMiddleware.js";
 import validate from "../middleware/validate.js";
 import { registerSchema, loginSchema } from "../schemas/authSchema.js";
 import {
+  completeProfileSchema,
   updateProfileSchema,
   changePasswordSchema,
   purchaseCourseSchema,
@@ -51,7 +52,13 @@ router.post("/login", validate(loginSchema), loginUser);
 
 /* ---------- FIRST-TIME ONBOARDING ---------- */
 // Accepts avatar via multipart form data, requires JWT auth
-router.post("/complete-profile", protect, upload.single("avatar"), completeProfile);
+router.post(
+  "/complete-profile",
+  protect,
+  upload.single("avatar"),
+  validate(completeProfileSchema),
+  completeProfile
+);
 
 /* ---------- USER ROUTES ---------- */
 
