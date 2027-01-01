@@ -1,18 +1,35 @@
-import User from "../models/User.js";
-import Preference from "../models/Preference.js";
-// import { GoogleGenAI } from "@google/genai";
-import { detectIntent } from "../services/intentService.js";
+import { askAssistantAI } from "../services/assistantAIService.js";
 import { buildUserContext } from "../services/contextBuilder.js";
-import { askGemini } from "../services/geminiChatService.js";
-import { detectNavigation } from "../services/navigationService.js";
+import User from "../models/User.js";
+import Lesson from "../models/Lesson.js";
+import Preference from "../models/Preference.js";
+import { AppError, forwardError } from "../utils/error.js";
+import { detectIntent } from "../services/intentService.js";
+import { normalizeHistory } from "../services/chatHistory.js";
 
-// const ai = new GoogleGenAI({
-//   apiKey: process.env.GEMINI_API_KEY,
-// });
+import buildLogger from "../utils/logger.js";
 
+const log = buildLogger("CHAT");
+import { APP_ROUTES } from "../services/routeMap.js";
+import { authorizeCourseAccess } from "../utils/courseAccess.js";
 
-export const getChatContext = async (req, res) => {
+const localizedReply = (res, key, params = {}, extra = {}) =>
+  res.json({ replyKey: `assistant.responses.${key}`, replyParams: params, ...extra });
+
+export const getChatContext = async (req, res, next) => {
   try {
+    const rawCourseId = req.validatedQuery?.courseId ?? req.query?.courseId;
+
+    if (rawCourseId !== undefined) {
+      const access = await authorizeCourseAccess(req.user, rawCourseId);
+      if (!access.allowed) {
+        return res.status(access.status).json({
+          success: false,
+          error: access.error,
+        });
+      }
+    }
+
     const user = await User.findByPk(req.user.id);
 
     const preferences = await Preference.findOne({
@@ -33,36 +50,67 @@ export const getChatContext = async (req, res) => {
 
       preferences: preferences || {},
     });
-
   } catch (error) {
-    console.error(error);
-
-    res.status(500).json({
-      message: "Failed to load context",
-    });
+    return forwardError(
+      next,
+      res,
+      new AppError(
+        "Internal Server Error",
+        500,
+        "INTERNAL_SERVER_ERROR",
+        [],
+        error?.message || "Failed to load context",
+      ),
+      error,
+    );
   }
 };
 
-export const chatWithAssistant = async (req, res) => {
+export const chatWithAssistant = async (req, res, next) => {
   try {
-    const { message } = req.body;
+    const { message, courseId } = req.body;
 
-    if (!message || !message.trim()) {
-      return res.status(400).json({
-        message: "Message is required",
-      });
+    if (!message || typeof message !== "string" || !message.trim()) {
+      return forwardError(
+        next,
+        res,
+        new AppError("Message is required", 400, "BAD_REQUEST", [], "Message is required"),
+      );
+    }
+
+    let verifiedCourseId;
+    if (courseId !== undefined) {
+      const access = await authorizeCourseAccess(req.user, courseId);
+      if (!access.allowed) {
+        return res.status(access.status).json({
+          success: false,
+          error: access.error,
+        });
+      }
+      verifiedCourseId = access.courseId;
+    }
+
+    const { turns: history = [], error: historyError } = normalizeHistory(req.body.history);
+    if (historyError) {
+      return forwardError(
+        next,
+        res,
+        new AppError(historyError, 400, "BAD_REQUEST", [], historyError),
+      );
     }
 
     // Load user and preferences FIRST
     const user = await User.findByPk(req.user.id);
 
     if (!user) {
-      return res.status(404).json({
-        message: "User not found",
-      });
+      return forwardError(
+        next,
+        res,
+        new AppError("User not found", 404, "NOT_FOUND", [], "User not found"),
+      );
     }
 
-    const userName = user.firstName || user.name || "Student";
+    const userName = user.firstName || user.name || "__student__";
 
     const preferences = await Preference.findOne({
       where: {
@@ -75,10 +123,7 @@ export const chatWithAssistant = async (req, res) => {
 
     // Navigation
     if (intent.type === "navigation") {
-      return res.json({
-        reply: `You can open ${intent.route}`,
-        route: intent.route,
-      });
+      return localizedReply(res, "open_route", { route: intent.route }, { route: intent.route });
     }
 
     // Enrolled Courses
@@ -86,82 +131,71 @@ export const chatWithAssistant = async (req, res) => {
       const courses = user.purchasedCourses || [];
 
       if (!courses.length) {
-        return res.json({
-          reply: "You are not enrolled in any courses.",
-        });
+        return localizedReply(res, "no_courses");
       }
 
-      const list = courses
-        .map((course, index) => `${index + 1}. ${course.courseTitle}`)
-        .join("\n");
+      const list = courses.map((course, index) => `${index + 1}. ${course.courseTitle}`).join("\n");
 
-      return res.json({
-        reply: `Hi ${userName}, you are currently enrolled in:\n\n${list}`,
-      });
+      return localizedReply(res, "course_list", { name: userName, courses: list });
     }
 
     // Preferences
     if (intent.type === "preference_info") {
       if (!preferences) {
-        return res.json({
-          reply: "No learning preferences found.",
-        });
+        return localizedReply(res, "no_preferences");
       }
 
-      return res.json({
-        reply: `
-        Learning Goal: ${preferences.learning_goal}
-
-        Experience Level: ${preferences.experience_level}
-
-        Learning Style: ${preferences.learning_style}
-
-        Weekly Commitment: ${preferences.weekly_commitment}
-                `,
+      return localizedReply(res, "preferences", {
+        goal: preferences.learning_goal || "__unknown__",
+        experience: preferences.experience_level || "__unknown__",
+        explanation: preferences.explanation_type || "__unknown__",
+        style: preferences.learning_style || "__unknown__",
+        pace: preferences.teaching_pace || "__unknown__",
+        examples: preferences.example_type || "__unknown__",
+        focus: preferences.focus_area || "__unknown__",
       });
     }
 
-    //recommendation
-    if(intent.type === "recommendation") {
+    // Current lesson and resume navigation
+    if (intent.type === "current_lesson") {
       const courses = user.purchasedCourses || [];
-      if (!courses.length) {
-        return res.json({
-          reply: "You are not enrolled in any courses yet.",
-        });
-      }
-
-      const course= courses[0];
-      return res.json({
-        reply: `I recommend continuing ${course.courseTitle}.`,
-      });
-    }
-
-    //current lesson
-    if(intent.type === "current_lesson"){
-      const courses = user.purchasedCourses || [];
-
-      const activeCourse = courses.find(
-        (c) => c.progress?.currentLesson
-      );
+      const activeCourse = courses.find((course) => course.progress?.currentLesson);
 
       if (!activeCourse) {
-        return res.json({
-          reply: "I couldn't find an active lesson.",
-        });
+        return localizedReply(res, "no_active_lesson");
       }
 
-       return res.json({
-        reply: `You were last studying lesson ${activeCourse.progress.currentLesson} in ${activeCourse.courseTitle}.`,
-      });
-    }
+      const savedLesson = activeCourse.progress.currentLesson;
+      const lessonId =
+        typeof savedLesson === "object" && savedLesson !== null
+          ? (savedLesson.lessonId ?? savedLesson.id)
+          : null;
 
+      let lessonTitle =
+        typeof savedLesson === "object" && savedLesson !== null ? savedLesson.title : null;
+
+      if (lessonId && !lessonTitle) {
+        const lesson = await Lesson.findByPk(lessonId);
+        lessonTitle = lesson?.title;
+      }
+
+      const displayLesson = lessonTitle || lessonId || savedLesson;
+
+      return localizedReply(
+        res,
+        "current_lesson",
+        { lesson: displayLesson, course: activeCourse.courseTitle },
+        {
+          route: activeCourse.courseId && lessonId ? `/learning/${activeCourse.courseId}` : null,
+          lessonId: lessonId || null,
+        },
+      );
+    }
     // Settings
     if (intent.type === "settings_info") {
-      return res.json({
-        reply: `
-          Theme: ${user.settings?.appearance?.theme || "light"}
-          Language: ${user.settings?.appearance?.language || "en"}
-        `,
+      return localizedReply(res, "settings", {
+        theme: user.settings?.appearance?.theme || "light",
+        language: user.settings?.appearance?.language || "en",
       });
     }
 
@@ -173,69 +207,55 @@ export const chatWithAssistant = async (req, res) => {
       const courseProgress = [];
 
       courses.forEach((course) => {
-        const completed =
-          course.progress?.completedLessons?.length || 0;
+        const completed = course.progress?.completedLessons?.length || 0;
 
         completedLessons += completed;
 
-        courseProgress.push(
-          `${course.courseTitle}: ${completed} completed lessons`
-        );
+        courseProgress.push({ course: course.courseTitle, completedCount: completed });
       });
 
-      return res.json({
-        reply: `Hi ${userName},
-        You are enrolled in ${courses.length} course(s).
-        Total completed lessons: ${completedLessons}
-        ${courseProgress.join("\n")}`
+      return localizedReply(res, "progress", {
+        name: userName,
+        courseCount: courses.length,
+        completedCount: completedLessons,
+        courseProgress,
       });
     }
 
-    const detectedRoute = detectNavigation(message);
+    const context = buildUserContext(user, preferences);
 
-    if (detectedRoute) {
-      return res.json({
-        reply: "I can take you there.",
-        route: detectedRoute,
-      });
-    }
-
-    const context = buildUserContext(
-      user,
-      preferences
-    );
-
-    const geminiReply = await askGemini(
+    const result = await askAssistantAI({
       context,
-      message
-    );
-
-    // Check if Gemini returned a route
-    let route = null;
-
-    const routeMatch = geminiReply.match(
-      /ROUTE:(.+)/i
-    );
-
-    if (routeMatch) {
-      route = routeMatch[1].trim();
-    }
-
-    // Remove ROUTE from visible message
-    const cleanedReply = geminiReply.replace(
-      /ROUTE:.*/i,
-      ""
-    ).trim();
-
-    return res.json({
-      reply: cleanedReply,
-      route,
+      message,
+      history,
+      requestId: req.id,
+      courseId: verifiedCourseId,
+      userId: req.user.id,
     });
-    } catch (error) {
-      console.error("CHAT ERROR:", error);
-
-      res.status(500).json({
-        message: "Failed to process chat",
-      });
+    if (!result.ok) {
+      return res.json({ route: null, error: result.category });
     }
+    if (result.refused)
+      return localizedReply(res, "out_of_scope", {}, { route: null, refused: true });
+    const route =
+      result.route && Object.values(APP_ROUTES).includes(result.route) ? result.route : null;
+
+    const cleanedReply = result.text.trim();
+    return res.json(
+      cleanedReply
+        ? { reply: cleanedReply, route }
+        : {
+            replyKey: route
+              ? "assistant.responses.take_you_there"
+              : "assistant.responses.empty_response",
+            route,
+          },
+    );
+  } catch (error) {
+    log.error({ err: error, requestId: req.id }, "Chat error");
+
+    res.status(500).json({
+      error: "generic",
+    });
+  }
 };

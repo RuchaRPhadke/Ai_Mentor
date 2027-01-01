@@ -24,18 +24,27 @@ const Admin = sequelize.define(
       allowNull: false,
     },
     role: {
-      type: DataTypes.ENUM("superadmin", "admin"),
+      type: DataTypes.ENUM("superadmin", "superAdmin", "admin"),
+      // Keep the role spelling expected by this API, including for legacy rows.
+      get() {
+        const role = this.getDataValue("role");
+        return role === "superAdmin" ? "superadmin" : role;
+      },
       defaultValue: "admin",
     },
     status: {
       type: DataTypes.ENUM("active", "on-hold"),
       defaultValue: "active",
     },
+    passwordChangedAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+    },
   },
   {
     timestamps: true,
     tableName: "Admins",
-  }
+  },
 );
 
 Admin.beforeCreate(async (admin) => {
@@ -43,12 +52,11 @@ Admin.beforeCreate(async (admin) => {
   admin.password = await bcrypt.hash(admin.password, salt);
 });
 Admin.beforeUpdate(async (admin) => {
-  if (admin.changed('password')) {
+  if (admin.changed("password")) {
     const salt = await bcrypt.genSalt(10);
     admin.password = await bcrypt.hash(admin.password, salt);
   }
 });
-
 
 Admin.prototype.matchPassword = async function (password) {
   return await bcrypt.compare(password, this.password);

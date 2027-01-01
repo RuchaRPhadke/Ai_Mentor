@@ -1,13 +1,21 @@
-import { useEffect, useState, useRef } from "react";
-import {
-  MoreVertical,
-  Trash2,
-  ShieldAlert,
-  UserX,
-  UserCheck,
-} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
+import { MoreVertical, Trash2, ShieldAlert, UserX, UserCheck } from "lucide-react";
 import { callApi } from "../utils/api";
 import { useToast } from "../context/ToastContext";
+import SavedViewsBar from "../components/SavedViewsBar";
+import {
+  areFiltersEqual,
+  createSavedView,
+  DEFAULT_USER_FILTERS,
+  getCurrentAdminScope,
+  loadSavedViews,
+  persistSavedViews,
+  removeSavedView,
+  renameSavedView,
+  sanitizeUserFilters,
+  sortAccountsList,
+  USER_SORT_OPTIONS,
+} from "../utils/userSavedViews";
 
 function ActionMenu({ account, onAction, isSuperAdmin }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -94,20 +102,7 @@ function ActionMenu({ account, onAction, isSuperAdmin }) {
             left: position.left,
             width: "220px",
           }}
-          className="
-            z-[9999]
-            rounded-2xl
-            bg-card
-            border
-            border-border
-            shadow-2xl
-            overflow-hidden
-            py-2
-            animate-in
-            fade-in
-            zoom-in-95
-            duration-200
-          "
+          className="z-[9999] rounded-2xl bg-card border border-border shadow-2xl overflow-hidden py-2 animate-in fade-in zoom-in-95 duration-200"
         >
           <div className="text-center px-4 py-2 text-[10px] font-black uppercase tracking-widest text-muted border-b border-border/50">
             Actions
@@ -145,10 +140,7 @@ function ActionMenu({ account, onAction, isSuperAdmin }) {
             <button
               type="button"
               onClick={() => {
-                onAction(
-                  account,
-                  account.isBlocked ? "unblock" : "block"
-                );
+                onAction(account, account.isBlocked ? "unblock" : "block");
                 setIsOpen(false);
               }}
               className={`w-full flex items-center gap-3 px-4 py-3 text-sm font-bold ${
@@ -192,11 +184,12 @@ function UsersPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
+  const statusRequestsRef = useRef(new Set());
   const [isAddAdminOpen, setIsAddAdminOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
 
-  const [activeFilter, setActiveFilter] = useState(null);
+  const [activeFilter, setActiveFilter] = useState(DEFAULT_USER_FILTERS.activeFilter);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
 
@@ -211,21 +204,50 @@ function UsersPage() {
     account: null,
   });
 
-  const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [search, setSearch] = useState(DEFAULT_USER_FILTERS.search);
+  const [debouncedSearch, setDebouncedSearch] = useState(DEFAULT_USER_FILTERS.search);
+  const [statusFilter, setStatusFilter] = useState(DEFAULT_USER_FILTERS.statusFilter);
+  const [sortBy, setSortBy] = useState(DEFAULT_USER_FILTERS.sortBy);
 
-  const currentAdmin = JSON.parse(localStorage.getItem("user") || "{}");
+  const currentAdmin = useMemo(() => {
+    try {
+      return JSON.parse(localStorage.getItem("user") || "{}");
+    } catch {
+      return {};
+    }
+  }, []);
+  const adminScope = useMemo(() => getCurrentAdminScope(), []);
+  const [savedViews, setSavedViews] = useState(() => loadSavedViews(adminScope));
   const isSuperAdmin = currentAdmin?.role === "superadmin";
 
-  const fetchAccounts = async () => {
+  const currentFilters = useMemo(
+    () => ({
+      activeFilter,
+      statusFilter,
+      search,
+      sortBy,
+    }),
+    [activeFilter, statusFilter, search, sortBy],
+  );
+
+  const activeViewId = useMemo(() => {
+    const matched = savedViews.find((view) => areFiltersEqual(view.filters, currentFilters));
+    return matched ? matched.id : null;
+  }, [savedViews, currentFilters]);
+
+  const fetchAccounts = useCallback(async () => {
     try {
       setLoading(true);
 
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: "10",
+        search: debouncedSearch,
+        status: statusFilter,
+      });
+
       const [usersResult, adminsResult] = await Promise.allSettled([
-        callApi(
-          `/admin/users?page=${page}&limit=10&search=${debouncedSearch}&status=${statusFilter}`
-        ),
+        callApi(`/admin/users?${params.toString()}`),
         callApi("/admin/admins"),
       ]);
 
@@ -247,14 +269,9 @@ function UsersPage() {
             : []
           : [];
 
-      if (
-        usersResult.status === "rejected" &&
-        adminsResult.status === "rejected"
-      ) {
+      if (usersResult.status === "rejected" && adminsResult.status === "rejected") {
         throw new Error(
-          usersResult.reason?.message ||
-            adminsResult.reason?.message ||
-            "Unable to load accounts"
+          usersResult.reason?.message || adminsResult.reason?.message || "Unable to load accounts",
         );
       }
 
@@ -281,26 +298,21 @@ function UsersPage() {
         createdAt: admin.createdAt,
       }));
 
-      const merged = [...normalizedAdmins, ...normalizedUsers].sort(
-        (a, b) => {
-          return (
-            new Date(b.createdAt || 0) -
-            new Date(a.createdAt || 0)
-          );
-        }
-      );
-
-      setAccounts(merged);
+      setAccounts([...normalizedAdmins, ...normalizedUsers]);
       setError(null);
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
     }
-  };
+  }, [page, debouncedSearch, statusFilter]);
 
   // Debounce search
   useEffect(() => {
+    if (search === debouncedSearch) {
+      return;
+    }
+
     if (search === "") {
       setDebouncedSearch("");
       setPage(1);
@@ -316,15 +328,79 @@ function UsersPage() {
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, debouncedSearch]);
 
   useEffect(() => {
     fetchAccounts();
-  }, [page, debouncedSearch, statusFilter]);
+  }, [fetchAccounts]);
 
   useEffect(() => {
     setPage(1);
   }, [statusFilter]);
+
+  const handleApplyView = useCallback(
+    (view) => {
+      const { filters, hadInvalidFields } = sanitizeUserFilters(view?.filters);
+      setActiveFilter(filters.activeFilter);
+      setStatusFilter(filters.statusFilter);
+      setSearch(filters.search);
+      setDebouncedSearch(filters.search);
+      setSortBy(filters.sortBy);
+      setPage(1);
+
+      if (hadInvalidFields) {
+        showToast(
+          "Some stale or unsupported filters in this view were reset to defaults.",
+          "warning",
+        );
+      }
+    },
+    [showToast],
+  );
+
+  const handleCreateView = useCallback(
+    (name) => {
+      const result = createSavedView(savedViews, {
+        name,
+        filters: currentFilters,
+      });
+      if (result.error) {
+        return { error: result.error };
+      }
+      setSavedViews(result.views);
+      persistSavedViews(adminScope, result.views);
+      showToast(`Saved view "${result.view.name}"`, "success");
+      return { error: null };
+    },
+    [adminScope, currentFilters, savedViews, showToast],
+  );
+
+  const handleRenameView = useCallback(
+    (viewId, newName) => {
+      const result = renameSavedView(savedViews, viewId, newName);
+      if (result.error) {
+        return { error: result.error };
+      }
+      setSavedViews(result.views);
+      persistSavedViews(adminScope, result.views);
+      showToast(`Renamed view to "${result.view.name}"`, "success");
+      return { error: null };
+    },
+    [adminScope, savedViews, showToast],
+  );
+
+  const handleDeleteView = useCallback(
+    (viewId) => {
+      const target = savedViews.find((view) => view.id === viewId);
+      const nextViews = removeSavedView(savedViews, viewId);
+      setSavedViews(nextViews);
+      persistSavedViews(adminScope, nextViews);
+      if (target) {
+        showToast(`Deleted view "${target.name}"`, "info");
+      }
+    },
+    [adminScope, savedViews, showToast],
+  );
 
   const handleAction = async (account, action) => {
     if (!isSuperAdmin) return;
@@ -350,10 +426,8 @@ function UsersPage() {
         });
 
         showToast(
-          action === "block"
-            ? "User blocked successfully"
-            : "User unblocked successfully",
-          "success"
+          action === "block" ? "User blocked successfully" : "User unblocked successfully",
+          "success",
         );
 
         await fetchAccounts();
@@ -362,7 +436,7 @@ function UsersPage() {
           action === "block"
             ? "Failed to block user: " + err.message
             : "Failed to unblock user: " + err.message,
-          "error"
+          "error",
         );
       }
 
@@ -371,24 +445,21 @@ function UsersPage() {
 
     /* ---------------- STATUS ---------------- */
     if (action === "active" || action === "on-hold") {
+      const previousStatus = account.status;
+      const requestKey = `${account.type}-${account.rawId}`;
+
+      if (statusRequestsRef.current.has(requestKey)) return;
+      statusRequestsRef.current.add(requestKey);
+
       try {
         if (account.type === "admin") {
-          if (
-            currentAdmin?.id &&
-            account.rawId === currentAdmin.id
-          ) {
-            showToast(
-              "You cannot suspend yourself.",
-              "warning"
-            );
+          if (currentAdmin?.id && account.rawId === currentAdmin.id) {
+            showToast("You cannot suspend yourself.", "warning");
             return;
           }
 
           if (account.role === "superadmin") {
-            showToast(
-              "Super admin status cannot be changed.",
-              "warning"
-            );
+            showToast("Super admin status cannot be changed.", "warning");
             return;
           }
         }
@@ -400,22 +471,38 @@ function UsersPage() {
 
         await callApi(endpoint, {
           method: "PATCH",
-          body: JSON.stringify({
-            status: action,
-          }),
+          body: JSON.stringify({ status: action }),
         });
 
-        showToast(
-          `Account status updated to ${action}`,
-          "success"
-        );
+        showToast(`Account status updated to ${action}`, "success", {
+          action: {
+            label: "Undo",
+            onClick: async () => {
+              if (statusRequestsRef.current.has(requestKey)) return;
+              statusRequestsRef.current.add(requestKey);
+
+              try {
+                await callApi(endpoint, {
+                  method: "PATCH",
+                  body: JSON.stringify({ status: previousStatus }),
+                });
+
+                await fetchAccounts();
+                showToast("Status change undone successfully", "success");
+              } catch (err) {
+                showToast("Failed to undo status change: " + err.message, "error");
+              } finally {
+                statusRequestsRef.current.delete(requestKey);
+              }
+            },
+          },
+        });
 
         await fetchAccounts();
       } catch (err) {
-        showToast(
-          "Failed to update status: " + err.message,
-          "error"
-        );
+        showToast("Failed to update status: " + err.message, "error");
+      } finally {
+        statusRequestsRef.current.delete(requestKey);
       }
     }
   };
@@ -427,39 +514,25 @@ function UsersPage() {
 
     try {
       // Prevent self delete
-      if (
-        currentAdmin?.id &&
-        account.rawId === currentAdmin.id
-      ) {
-        showToast(
-          "You cannot delete yourself.",
-          "warning"
-        );
+      if (currentAdmin?.id && account.rawId === currentAdmin.id) {
+        showToast("You cannot delete yourself.", "warning");
         return;
       }
 
       // Prevent deleting superadmin
       if (account.role === "superadmin") {
-        showToast(
-          "Super Admin cannot be deleted.",
-          "warning"
-        );
+        showToast("Super Admin cannot be deleted.", "warning");
         return;
       }
 
       const endpoint =
-        account.type === "admin"
-          ? `/admin/${account.rawId}`
-          : `/admin/users/${account.rawId}`;
+        account.type === "admin" ? `/admin/${account.rawId}` : `/admin/users/${account.rawId}`;
 
       await callApi(endpoint, {
         method: "DELETE",
       });
 
-      showToast(
-        `${account.name} deleted successfully`,
-        "success"
-      );
+      showToast(`${account.name} deleted successfully`, "success");
 
       setDeleteModal({
         open: false,
@@ -468,10 +541,7 @@ function UsersPage() {
 
       await fetchAccounts();
     } catch (err) {
-      showToast(
-        "Failed to delete account: " + err.message,
-        "error"
-      );
+      showToast("Failed to delete account: " + err.message, "error");
     }
   };
 
@@ -573,9 +643,7 @@ function UsersPage() {
     setSubmitError(null);
 
     if (!isSuperAdmin) {
-      setSubmitError(
-        "Only superadmin can add other admins."
-      );
+      setSubmitError("Only superadmin can add other admins.");
       return;
     }
 
@@ -608,72 +676,57 @@ function UsersPage() {
 
       await fetchAccounts();
     } catch (err) {
-      setSubmitError(
-        err.message || "Unable to create admin"
-      );
+      setSubmitError(err.message || "Unable to create admin");
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const visibleAccounts = accounts.filter((item) => {
-    // Type filter
-    if (activeFilter && item.type !== activeFilter) {
-      return false;
-    }
-
-    // Status filter
-    if (
-      statusFilter === "on-hold" &&
-      item.type === "admin"
-    ) {
-      return false;
-    }
-
-    // Search filter for admins on frontend
-    if (search && item.type === "admin") {
-      const q = search.toLowerCase();
-
-      const nameMatch = item.name
-        ?.toLowerCase()
-        .includes(q);
-
-      const emailMatch = item.email
-        ?.toLowerCase()
-        .includes(q);
-
-      if (!nameMatch && !emailMatch) {
+  const visibleAccounts = useMemo(() => {
+    const filtered = accounts.filter((item) => {
+      // Type filter
+      if (activeFilter && item.type !== activeFilter) {
         return false;
       }
-    }
 
-    return true;
-  });
+      // Status filter
+      if (statusFilter === "on-hold" && item.type === "admin") {
+        return false;
+      }
+
+      // Search filter for admins on frontend
+      if (search && item.type === "admin") {
+        const q = search.toLowerCase();
+
+        const nameMatch = item.name?.toLowerCase().includes(q);
+
+        const emailMatch = item.email?.toLowerCase().includes(q);
+
+        if (!nameMatch && !emailMatch) {
+          return false;
+        }
+      }
+
+      return true;
+    });
+
+    return sortAccountsList(filtered, sortBy);
+  }, [accounts, activeFilter, search, sortBy, statusFilter]);
 
   if (error && accounts.length === 0) {
-    return (
-      <div className="p-10 text-center text-red-500">
-        Error: {error}
-      </div>
-    );
+    return <div className="p-10 text-center text-red-500">Error: {error}</div>;
   }
 
   return (
     <>
       {/* Page Header */}
       <div className="border-b border-border p-6 md:p-8 flex flex-wrap items-center justify-between gap-3 bg-linear-to-r from-canvas-alt/30 to-transparent">
-        <h2 className="text-3xl font-black uppercase tracking-tight text-main">
-          Manage Users
-        </h2>
+        <h2 className="text-3xl font-black uppercase tracking-tight text-main">Manage Users</h2>
 
         <div className="flex items-center gap-2 p-1 bg-canvas rounded-2xl border border-border">
           <button
             type="button"
-            onClick={() =>
-              setActiveFilter((prev) =>
-                prev === "admin" ? null : "admin"
-              )
-            }
+            onClick={() => setActiveFilter((prev) => (prev === "admin" ? null : "admin"))}
             className={`h-10 px-6 rounded-xl transition-all font-bold uppercase tracking-widest text-[10px] ${
               activeFilter === "admin"
                 ? "bg-teal-500 text-white shadow-lg shadow-teal-500/20"
@@ -685,11 +738,7 @@ function UsersPage() {
 
           <button
             type="button"
-            onClick={() =>
-              setActiveFilter((prev) =>
-                prev === "user" ? null : "user"
-              )
-            }
+            onClick={() => setActiveFilter((prev) => (prev === "user" ? null : "user"))}
             className={`h-10 px-6 rounded-xl transition-all font-bold uppercase tracking-widest text-[10px] ${
               activeFilter === "user"
                 ? "bg-teal-500 text-white shadow-lg shadow-teal-500/20"
@@ -714,19 +763,21 @@ function UsersPage() {
       </div>
 
       {/* Search / Filters */}
-      <div className="px-8 py-4 border-b border-border flex items-center gap-3 justify-between">
+      <div className="px-4 sm:px-8 py-4 border-b border-border flex flex-wrap items-center gap-3 justify-between">
         <input
           type="text"
+          aria-label="Search by name or email"
           placeholder="Search by name or email..."
           value={search}
           onChange={(e) => {
             setSearch(e.target.value);
             setPage(1);
           }}
-          className="h-10 px-4 rounded-xl border border-border bg-canvas text-sm font-medium text-main focus:border-teal-500 focus:ring-4 focus:ring-teal-500/10 outline-none transition-all flex-1"
+          className="h-10 px-4 rounded-xl border border-border bg-canvas text-sm font-medium text-main focus:border-teal-500 focus:ring-4 focus:ring-teal-500/10 outline-none transition-all flex-1 min-w-[200px]"
         />
 
         <select
+          aria-label="Filter by status"
           value={statusFilter}
           onChange={(e) => {
             setStatusFilter(e.target.value);
@@ -737,6 +788,19 @@ function UsersPage() {
           <option value="all">All Status</option>
           <option value="active">Active</option>
           <option value="on-hold">Dismissed</option>
+        </select>
+
+        <select
+          aria-label="Sort accounts"
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value)}
+          className="h-10 px-4 rounded-xl border border-border bg-canvas text-sm font-bold text-muted focus:border-teal-500 outline-none transition-all"
+        >
+          {USER_SORT_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
         </select>
 
         {search && (
@@ -756,10 +820,7 @@ function UsersPage() {
         {/* Count Summary */}
         <div className="flex items-center gap-4 ml-auto text-[11px] font-black uppercase tracking-widest text-muted">
           <span>
-            Total:{" "}
-            <span className="text-main">
-              {visibleAccounts.length}
-            </span>
+            Total: <span className="text-main">{visibleAccounts.length}</span>
           </span>
 
           <span className="text-border">|</span>
@@ -767,11 +828,7 @@ function UsersPage() {
           <span>
             Users:{" "}
             <span className="text-blue-500">
-              {
-                visibleAccounts.filter(
-                  (a) => a.type === "user"
-                ).length
-              }
+              {visibleAccounts.filter((a) => a.type === "user").length}
             </span>
           </span>
 
@@ -780,15 +837,20 @@ function UsersPage() {
           <span>
             Admins:{" "}
             <span className="text-teal-500">
-              {
-                visibleAccounts.filter(
-                  (a) => a.type === "admin"
-                ).length
-              }
+              {visibleAccounts.filter((a) => a.type === "admin").length}
             </span>
           </span>
         </div>
       </div>
+
+      <SavedViewsBar
+        savedViews={savedViews}
+        activeViewId={activeViewId}
+        onApplyView={handleApplyView}
+        onCreateView={handleCreateView}
+        onRenameView={handleRenameView}
+        onDeleteView={handleDeleteView}
+      />
 
       {/* Users Table */}
       <div className="overflow-x-auto">
@@ -801,9 +863,7 @@ function UsersPage() {
               <th>Role</th>
               <th>Created</th>
               <th>Status</th>
-              <th className="pr-8 text-right">
-                Actions
-              </th>
+              <th className="pr-8 text-right">Actions</th>
             </tr>
           </thead>
 
@@ -826,15 +886,11 @@ function UsersPage() {
                         {account.name?.charAt(0)}
                       </div>
 
-                      <div className="font-bold text-main tracking-tight">
-                        {account.name}
-                      </div>
+                      <div className="font-bold text-main tracking-tight">{account.name}</div>
                     </div>
                   </td>
 
-                  <td className="text-muted font-medium">
-                    {account.email}
-                  </td>
+                  <td className="text-muted font-medium">{account.email}</td>
 
                   <td>
                     <span
@@ -853,16 +909,11 @@ function UsersPage() {
                   </td>
 
                   <td className="text-muted font-bold text-[11px]">
-                    {account.createdAt
-                      ? new Date(
-                          account.createdAt
-                        ).toLocaleDateString()
-                      : "-"}
+                    {account.createdAt ? new Date(account.createdAt).toLocaleDateString() : "-"}
                   </td>
 
                   <td>
-                    {account.type === "user" &&
-                    account.isBlocked ? (
+                    {account.type === "user" && account.isBlocked ? (
                       <div className="flex items-center gap-2">
                         <div className="w-2 h-2 rounded-full bg-red-500" />
                         <span className="text-[10px] font-black uppercase tracking-widest text-red-500">
@@ -873,17 +924,13 @@ function UsersPage() {
                       <div className="flex items-center gap-2">
                         <div
                           className={`w-2 h-2 rounded-full ${
-                            account.status === "on-hold"
-                              ? "bg-orange-500"
-                              : "bg-green-500"
+                            account.status === "on-hold" ? "bg-orange-500" : "bg-green-500"
                           } animate-pulse`}
                         />
 
                         <span
                           className={`text-[10px] font-black uppercase tracking-widest ${
-                            account.status === "on-hold"
-                              ? "text-orange-500"
-                              : "text-green-500"
+                            account.status === "on-hold" ? "text-orange-500" : "text-green-500"
                           }`}
                         >
                           {account.status || "active"}
@@ -903,16 +950,11 @@ function UsersPage() {
               ))
             ) : (
               <tr>
-                <td
-                  colSpan="7"
-                  className="p-20 text-center text-muted italic"
-                >
+                <td colSpan="7" className="p-20 text-center text-muted italic">
                   {loading ? (
                     <div className="flex flex-col items-center gap-4 opacity-50">
                       <div className="w-8 h-8 border-4 border-teal-500 border-t-transparent rounded-full animate-spin" />
-                      <p className="text-sm font-black uppercase tracking-widest">
-                        Searching...
-                      </p>
+                      <p className="text-sm font-black uppercase tracking-widest">Searching...</p>
                     </div>
                   ) : (
                     <div className="flex flex-col items-center gap-4 opacity-30">
@@ -959,9 +1001,7 @@ function UsersPage() {
         <div className="fixed inset-0 z-100 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-300">
           <div className="bg-card border border-border w-full max-w-md rounded-3xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-300">
             <div className="p-6 border-b border-border flex items-center justify-between bg-linear-to-r from-teal-500/5 to-transparent">
-              <h3 className="text-xl font-bold text-main tracking-tight uppercase">
-                Create Admin
-              </h3>
+              <h3 className="text-xl font-bold text-main tracking-tight uppercase">Create Admin</h3>
 
               <button
                 type="button"
@@ -972,10 +1012,7 @@ function UsersPage() {
               </button>
             </div>
 
-            <form
-              className="p-8 space-y-6"
-              onSubmit={onCreateAdmin}
-            >
+            <form className="p-8 space-y-6" onSubmit={onCreateAdmin}>
               <div className="space-y-2">
                 <label className="text-[10px] font-black uppercase tracking-widest text-muted ml-1">
                   Name
@@ -1023,10 +1060,7 @@ function UsersPage() {
 
                 {formData.password &&
                   (() => {
-                    const strength =
-                      getPasswordStrength(
-                        formData.password
-                      );
+                    const strength = getPasswordStrength(formData.password);
 
                     return (
                       <div className="space-y-1.5 pt-1">
@@ -1035,9 +1069,7 @@ function UsersPage() {
                             <div
                               key={i}
                               className={`h-1 flex-1 rounded-full transition-all duration-300 ${
-                                strength.score >= i
-                                  ? strength.color
-                                  : "bg-border"
+                                strength.score >= i ? strength.color : "bg-border"
                               }`}
                             />
                           ))}
@@ -1069,8 +1101,8 @@ function UsersPage() {
                 <ShieldAlert className="w-5 h-5 text-teal-500 shrink-0" />
 
                 <p className="text-[10px] text-muted font-bold leading-relaxed uppercase tracking-tight">
-                  This will create a regular admin account.
-                  Only Super Admins can manage other accounts.
+                  This will create a regular admin account. Only Super Admins can manage other
+                  accounts.
                 </p>
               </div>
 
@@ -1097,9 +1129,7 @@ function UsersPage() {
                   disabled={isSubmitting}
                   className="flex-2 h-14 rounded-2xl bg-teal-500 text-white font-bold uppercase tracking-widest text-[11px] hover:bg-teal-600 shadow-xl shadow-teal-500/20 transition-all disabled:opacity-50"
                 >
-                  {isSubmitting
-                    ? "Creating..."
-                    : "Create Admin"}
+                  {isSubmitting ? "Creating..." : "Create Admin"}
                 </button>
               </div>
             </form>
@@ -1118,9 +1148,7 @@ function UsersPage() {
                   Delete Account
                 </h2>
 
-                <p className="text-xs text-muted mt-1 font-medium">
-                  This action cannot be undone.
-                </p>
+                <p className="text-xs text-muted mt-1 font-medium">This action cannot be undone.</p>
               </div>
 
               <button
@@ -1147,15 +1175,11 @@ function UsersPage() {
                 <div>
                   <h3 className="font-black text-main tracking-tight">
                     Are you sure you want to delete{" "}
-                    <span className="text-red-500">
-                      {deleteModal.account?.name}
-                    </span>
-                    ?
+                    <span className="text-red-500">{deleteModal.account?.name}</span>?
                   </h3>
 
                   <p className="text-sm text-muted mt-2 leading-relaxed">
-                    Deleting this account will permanently
-                    remove access and related data. This
+                    Deleting this account will permanently remove access and related data. This
                     action cannot be undone.
                   </p>
                 </div>
@@ -1168,9 +1192,7 @@ function UsersPage() {
                     Email
                   </span>
 
-                  <span className="text-main font-semibold">
-                    {deleteModal.account?.email}
-                  </span>
+                  <span className="text-main font-semibold">{deleteModal.account?.email}</span>
                 </div>
 
                 <div className="flex justify-between text-sm">

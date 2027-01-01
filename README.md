@@ -1,147 +1,75 @@
-# AI Mentor — Learning Platform
+<div align="center">
+  <img src="./docs/images/uptoskills-logo.png" alt="UptoSkills" width="220" />
 
-An AI-powered learning management system with course management, analytics, community discussions, and AI-generated video lessons.
+  <h1>AI Mentor</h1>
 
-## Features
+  <p><strong>Learn smarter · Manage better · Build with AI</strong></p>
 
-- 📚 Course Management & Purchasing
-- 📊 Learning Analytics
-- 💬 Community Discussions
-- 🔐 User Authentication (JWT + Google OAuth)
-- 🤖 AI-Generated Lesson Videos (Gemini + TTS + FFmpeg)
+  <p>
+    A multi-service learning platform for learners and administrators, combining course discovery,
+    AI-assisted lessons, analytics, community discussions, payments, and platform management.
+  </p>
 
-## Tech Stack
+  <p>
+    <a href="#quick-start"><strong>Quick Start</strong></a> ·
+    <a href="#architecture"><strong>Architecture</strong></a> ·
+    <a href="#documentation"><strong>Documentation</strong></a> ·
+    <a href="#contributing"><strong>Contributing</strong></a>
+  </p>
 
-- **Frontend**: React 19 + Vite + Tailwind CSS
-- **Backend**: Node.js + Express + Sequelize
-- **Database**: PostgreSQL
-- **AI Service**: Python + FastAPI + Google Gemini
-- **Auth**: Firebase (Google OAuth) + JWT
+  <p>
+    <a href="https://github.com/akash-gupta343/Ai_Mentor/actions/workflows/ci.yml"><img src="https://github.com/akash-gupta343/Ai_Mentor/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/akash-gupta343/Ai_Mentor/actions/workflows/code-review.yml"><img src="https://github.com/akash-gupta343/Ai_Mentor/actions/workflows/code-review.yml/badge.svg" alt="Code Review" /></a>
+    <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-24%20CI-339933?logo=node.js&logoColor=white" alt="Node.js 24 CI" /></a>
+    <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111" alt="React 19" /></a>
+    <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%20CI-3776AB?logo=python&logoColor=white" alt="Python 3.11 CI" /></a>
+    <a href="https://prettier.io/"><img src="https://img.shields.io/badge/code_style-Prettier-F7B93E?logo=prettier&logoColor=111" alt="Prettier" /></a>
+  </p>
+</div>
 
-## Prerequisites
+## Quick start
 
-- Node.js v18+
-- PostgreSQL v14+
-- Python 3.10+
-- FFmpeg
-- npm
+Install Node 24.12+, Python 3.11, PostgreSQL with pgvector, Redis and FFmpeg. Follow [installation and configuration](docs/getting-started/installation.md) to prepare five environment files and a development database.
 
-## Quick Start
-
-### 1. Clone the repository
-```bash
-git clone <repository-url>
-cd AI-Mentor-Updated
-```
-
-### 2. Setup Backend
-```bash
-cd backend
-npm install
-cp .env.example .env
-# Fill in your database credentials and secrets in .env
+```sh
+npm run setup
+npm run db:migrate
+npm run db:seed
 npm run dev
 ```
-> See [`backend/README.md`](./backend/README.md) for full setup guide.
 
-### 3. Setup Frontend
-```bash
-cd frontend
-npm install
-cp .env.example .env
-# Fill in your Firebase credentials in .env
-npm run dev
-```
-> See [`frontend/README.md`](./frontend/README.md) for full setup guide.
+Seeding is optional. See [local commands](docs/getting-started/running-locally.md), [database upgrades](docs/backend/database-migrations.md) and [testing](docs/development/testing.md).
 
-### 4. Setup AI Service
-```bash
-cd ai_service
-python -m venv venv
-.\venv\Scripts\activate   # Windows
-pip install -r backend/requirements.txt
-cp backend/.env.example backend/.env
-# Fill in Gemini and Cloudinary keys in .env
-cd backend
-uvicorn api:app --reload --port 8000
-```
-> See [`ai_service/README.md`](./ai_service/README.md) for full setup guide.
+## Architecture
 
-### 5. Setup ESLint
-
-At the frontendAdmin and root directory run:
-```bash
-npm install
+```text
+Learner browser (:5173) ──> User API (:5000) ───────┐
+                                                     ├──> PostgreSQL
+Admin browser (:5174) ───> Admin API (:5001) ───────┘
+                                  │
+User API / Admin API ─────────────┴──> AI service (:8000)
+                                          │
+                         Gemini / Groq / TTS / FFmpeg
+                                          │
+                              Cloudinary or local output
 ```
 
-At  the root directory run the following command:
-```bash
-npm run lint
-```
-This will run ESLint on all three following services:
-```bash
-cd backend
-npm run lint
-cd frontend
-npm run lint
-cd frontendAdmin
-npm run lint
-```
+The root development runner coordinates all five local services. It starts frontends only after their matching APIs are healthy, starts or reuses the Python AI service, and stops only processes started by the current terminal. For a quick startup guide, detailed service responsibilities, and direct service commands, see the [service map](docs/development/service-map.md).
 
-To run ESLint on a specific file:
-```bash
-cd directory_name
-npx eslint path/to/file.js
-```
-For example:
-```bash
-cd backend
-npx eslint server.js
-```
-Some extensions like ESLint and Error Lens are recommended to be installed in code editor for better visibility of errors.
+## Applications and local ports
 
-## Environment Variables
+| Application | Directory             | Local URL               | Purpose                                |
+| ----------- | --------------------- | ----------------------- | -------------------------------------- |
+| Learner web | `frontend/`           | `http://localhost:5173` | Learner-facing React application       |
+| User API    | `backend/`            | `http://localhost:5000` | Main Express API and AI-service proxy  |
+| Admin web   | `frontendAdmin/`      | `http://localhost:5174` | Administrative React application       |
+| Admin API   | `backendAdmin/`       | `http://localhost:5001` | Protected management API               |
+| AI service  | `ai_service/backend/` | `http://localhost:8000` | FastAPI AI lesson and syllabus service |
 
-Each service has its own `.env` file. Copy the `.env.example` in each folder and fill in your values.
+## Documentation
 
-| Service | Key variables |
-|---|---|
-| `backend/` | `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `JWT_SECRET`, `AI_SERVICE_URL` |
-| `frontend/` | `VITE_API_BASE_URL`, `VITE_FIREBASE_*` |
-| `ai_service/backend/` | `GEMINI_API_KEY`, `CLOUDINARY_*` |
+Start with the [documentation index](docs/README.md) for service guides, data flow, AI authentication, configuration and troubleshooting.
 
-## Running the Application
+## Contributing
 
-Start all three services in separate terminals:
-
-```bash
-# Terminal 1 — Backend API
-cd backend && npm run dev
-
-# Terminal 2 — Frontend
-cd frontend && npm run dev
-
-# Terminal 3 — AI Service
-
-cd ai_service && .\venv\Scripts\activate && cd backend && uvicorn api:app --reload --port 8000
-
-OR 
-
-.\start_ai.bat
-
-```
-
-Then open **http://localhost:5173** in your browser.
-
-## Project Structure
-
-```
-AI-Mentor-Updated/
-├── backend/       # Node.js + Express REST API
-├── frontend/      # React + Vite web application
-└── ai_service/    # Python + FastAPI AI lesson generator
-```
-
-## About
-
-This project was developed as part of an internship. All rights reserved by the respective authors and organisation.
+See the [contributor guide](CONTRIBUTING.md) and [security policy](SECURITY.md).

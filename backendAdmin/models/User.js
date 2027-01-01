@@ -30,20 +30,26 @@ const User = sequelize.define(
       type: DataTypes.STRING,
       defaultValue: "active",
     },
+
+    avatar_url: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      defaultValue: null,
+    },
     isBlocked: {
-  type: DataTypes.BOOLEAN,
-  defaultValue: false,
-  allowNull: false,
-},
+      type: DataTypes.BOOLEAN,
+      defaultValue: false,
+      allowNull: false,
+    },
     purchasedCourses: {
-      type: DataTypes.JSON,
+      type: DataTypes.JSONB,
       defaultValue: [],
     },
   },
   {
     timestamps: true,
     tableName: "Users",
-  }
+  },
 );
 
 export default User;

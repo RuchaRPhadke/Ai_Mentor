@@ -1,0 +1,229 @@
+import json
+import subprocess
+import pytest
+from unittest.mock import AsyncMock, MagicMock
+import api
+
+
+def test_fallback_command_creates_landscape_canvas_without_stretching():
+    args = api.build_fallback_ffmpeg_args("portrait.mp4", "lesson.mp3", "lesson.mp4")
+    graph = args[args.index("-filter_complex") + 1]
+    assert "scale=1280:720:force_original_aspect_ratio=increase" in graph
+    assert "crop=1280:720" in graph
+    assert "gblur=sigma=28" in graph
+    assert "scale=1280:720:force_original_aspect_ratio=decrease" in graph
+    assert "overlay=(W-w)/2:(H-h)/2" in graph
+    assert args[args.index("-c:v") + 1] == "libx264"
+    assert "copy" not in args
+    assert args[args.index("-movflags") + 1] == "+faststart"
+
+
+# Verify default probe behavior and confirm the 10.0s timeout is passed through
+def test_probe_video_metadata_returns_safe_normalized_values(monkeypatch):
+    payload = {"streams": [{"width": 1280, "height": 720, "codec_name": "h264", "avg_frame_rate": "30/1", "bit_rate": "1500000"}]}
+    mock_run = MagicMock(return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps(payload), stderr=""))
+    monkeypatch.setattr(subprocess, "run", mock_run)
+    assert api.probe_video_metadata("video.mp4") == {"width": 1280, "height": 720, "codec": "h264", "frame_rate": "30/1", "bit_rate": 1500000}
+    assert mock_run.call_args[1]["timeout"] == 10.0
+
+
+# Hanging video probe should raise MediaProbeTimeoutError instead of blocking
+def test_probe_video_metadata_timeout(monkeypatch):
+    def fake_run(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=args[0], timeout=10.0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(api.MediaProbeTimeoutError, match="Media probe timed out"):
+        api.probe_video_metadata("hang.mp4")
+
+
+# Missing ffprobe binary should raise a controlled MediaProbeError
+def test_probe_video_metadata_missing_executable(monkeypatch):
+    def fake_run(*args, **kwargs):
+        raise FileNotFoundError("ffprobe not found")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(api.MediaProbeError, match="ffprobe executable not found"):
+        api.probe_video_metadata("video.mp4")
+
+
+# Non-zero exit code should raise a sanitized MediaProbeError without leaking paths
+def test_probe_video_metadata_non_zero_exit(monkeypatch):
+    def fake_run(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, args[0])
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(api.MediaProbeError, match="ffprobe exited with non-zero status"):
+        api.probe_video_metadata("corrupt.mp4")
+
+
+# Corrupted/non-JSON output from ffprobe should raise MediaProbeError
+def test_probe_video_metadata_invalid_json(monkeypatch):
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(args[0], 0, stdout="not valid json", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(api.MediaProbeError, match="Invalid video metadata JSON"):
+        api.probe_video_metadata("broken.mp4")
+
+
+# Empty streams array should fail explicitly so callers know metadata is unavailable
+def test_probe_video_metadata_empty_streams(monkeypatch):
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(args[0], 0, stdout='{"streams": []}', stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(api.MediaProbeError, match="No video streams found"):
+        api.probe_video_metadata("empty.mp4")
+
+
+# Callers should be able to pass a custom timeout value
+def test_probe_video_metadata_custom_timeout(monkeypatch):
+    payload = {"streams": [{"width": 1920, "height": 1080, "codec_name": "h265", "avg_frame_rate": "60/1", "bit_rate": "3000000"}]}
+    mock_run = MagicMock(return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps(payload), stderr=""))
+    monkeypatch.setattr(subprocess, "run", mock_run)
+    meta = api.probe_video_metadata("video.mp4", timeout=4.0)
+    assert meta["width"] == 1920
+    assert mock_run.call_args[1]["timeout"] == 4.0
+
+def test_avatar_normalization_preserves_audio_and_uses_landscape_filter():
+    args = api.build_avatar_normalization_args("avatar-source.mp4", "lesson.mp4")
+    graph = args[args.index("-filter_complex") + 1]
+    assert "scale=1280:720:force_original_aspect_ratio=increase" in graph
+    assert "scale=1280:720:force_original_aspect_ratio=decrease" in graph
+    assert args[args.index("-map") + 1] == "[video]"
+    assert "0:a?" in args
+    assert "-stream_loop" not in args
+    assert args[args.index("-c:v") + 1] == "libx264"
+    assert args[args.index("-movflags") + 1] == "+faststart"
+
+@pytest.mark.asyncio
+async def test_run_ffmpeg_command_returns_success_with_empty_diagnostics(monkeypatch):
+    process = MagicMock(returncode=0)
+    process.communicate = AsyncMock(return_value=(b"", b""))
+    create_process = AsyncMock(return_value=process)
+    monkeypatch.setattr(api.asyncio, "create_subprocess_exec", create_process)
+
+    returncode, error_message = await api.run_ffmpeg_command(["ffmpeg", "-version"])
+
+    assert returncode == 0
+    assert error_message == ""
+    process.communicate.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_run_ffmpeg_command_captures_nonzero_stderr(monkeypatch):
+    process = MagicMock(returncode=1)
+    process.communicate = AsyncMock(return_value=(b"ignored", b"render failed"))
+    monkeypatch.setattr(
+        api.asyncio,
+        "create_subprocess_exec",
+        AsyncMock(return_value=process),
+    )
+
+    returncode, error_message = await api.run_ffmpeg_command(["ffmpeg", "bad-input"])
+
+    assert returncode == 1
+    assert error_message == "render failed"
+
+
+@pytest.mark.asyncio
+async def test_run_ffmpeg_command_tolerates_missing_stderr(monkeypatch):
+    process = MagicMock(returncode=1)
+    process.communicate = AsyncMock(return_value=(b"", None))
+    monkeypatch.setattr(
+        api.asyncio,
+        "create_subprocess_exec",
+        AsyncMock(return_value=process),
+    )
+
+    returncode, error_message = await api.run_ffmpeg_command(["ffmpeg"])
+
+    assert returncode == 1
+    assert error_message == ""
+
+
+@pytest.mark.asyncio
+async def test_ai_disclosure_watermark_renders_and_replaces_original(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+    from PIL import Image
+    from backend.services import media_processor
+
+    video_path = tmp_path / "lesson.mp4"
+    video_path.write_bytes(b"original-video")
+
+    async def fake_ffmpeg(args):
+        watermark_path = Path(f"{video_path}.disclosure.png")
+        output_path = Path(args[-1])
+
+        assert watermark_path.is_file()
+        with Image.open(watermark_path) as watermark:
+            assert watermark.size == (500, 70)
+            assert watermark.getbbox() is not None
+
+        assert "-filter_complex" in args
+        assert args[args.index("-filter_complex") + 1] == (
+            "[0:v:0][1:v:0]overlay=W-w-30:H-h-30:format=auto[marked]"
+        )
+        assert args[args.index("-map") + 1] == "[marked]"
+        assert "0:v:0" not in args
+        assert "-map" in args
+        assert "0:a?" in args
+
+        output_path.write_bytes(b"watermarked-video")
+        return 0, ""
+
+    monkeypatch.setattr(media_processor, "run_ffmpeg_command", fake_ffmpeg)
+
+    await api.apply_ai_disclosure_watermark(str(video_path))
+
+    assert video_path.read_bytes() == b"watermarked-video"
+    assert not Path(f"{video_path}.disclosure.png").exists()
+    assert not Path(f"{video_path}.disclosed.mp4").exists()
+
+
+@pytest.mark.asyncio
+async def test_ai_disclosure_watermark_failure_removes_undisclosed_video(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+    from backend.services import media_processor
+
+    video_path = tmp_path / "lesson.mp4"
+    video_path.write_bytes(b"original-video")
+
+    async def failed_ffmpeg(args):
+        Path(args[-1]).write_bytes(b"partial-output")
+        return 1, "simulated watermark rendering failure"
+
+    monkeypatch.setattr(media_processor, "run_ffmpeg_command", failed_ffmpeg)
+
+    with pytest.raises(RuntimeError, match="AI disclosure watermark rendering failed"):
+        await api.apply_ai_disclosure_watermark(str(video_path))
+
+    assert not video_path.exists()
+    assert not Path(f"{video_path}.disclosure.png").exists()
+    assert not Path(f"{video_path}.disclosed.mp4").exists()
+
+
+@pytest.mark.asyncio
+async def test_ffmpeg_timeout_reaps_encoder(monkeypatch):
+    import asyncio
+    from backend.services import media_processor
+
+    process = MagicMock(returncode=None)
+
+    async def stall_until_killed():
+        if not process.kill.called:
+            await asyncio.sleep(10)
+        return b"", b""
+
+    process.communicate = AsyncMock(side_effect=stall_until_killed)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+    monkeypatch.setattr(media_processor, "FFMPEG_TIMEOUT_SECONDS", 0.01)
+    with pytest.raises(TimeoutError):
+        await media_processor.run_ffmpeg_command(["ffmpeg"])
+    process.kill.assert_called_once_with()
+    assert process.communicate.await_count == 2

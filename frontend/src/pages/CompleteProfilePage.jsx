@@ -1,24 +1,49 @@
+import { apiFetch as fetch } from "../lib/api";
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import AuthLayout from "../components/auth/AuthLayout";
+import LoadingSpinner from "../components/common/LoadingSpinner";
 import { Eye, EyeOff, Check, X, Camera, User as UserIcon } from "lucide-react";
 import toast from "react-hot-toast";
+import { getErrorMessage } from "../lib/errorHandling.js";
 
 /* ─── Reusable form input (consistent with Login/Signup) ─── */
-const FormInput = ({ label, type, placeholder, value, onChange, required = true }) => (
+const FormInput = ({
+  id,
+  label,
+  type,
+  placeholder,
+  value,
+  onChange,
+  autoComplete,
+  error,
+  required = true,
+}) => (
   <div className="mb-3">
-    <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
+    <label
+      htmlFor={id}
+      className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5"
+    >
       {label}
     </label>
     <input
       type={type}
+      id={id}
+      autoComplete={autoComplete}
+      aria-invalid={Boolean(error)}
+      aria-describedby={error ? `${id}-error` : undefined}
       className="w-full px-3 py-2 rounded-lg bg-gray-50 border border-gray-200 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#00BEA5] focus:border-transparent transition-all dark:bg-[#0f172a] dark:border-gray-700 dark:text-white dark:placeholder-gray-500"
       placeholder={placeholder}
       value={value}
       onChange={onChange}
       required={required}
     />
+    {error && (
+      <p id={`${id}-error`} role="alert" className="text-[10px] text-red-500 -mt-2 mb-2">
+        {error}
+      </p>
+    )}
   </div>
 );
 
@@ -33,7 +58,7 @@ const ValidationItem = ({ label, met }) => (
 const CompleteProfilePage = () => {
   const { user, updateUser } = useAuth();
   const navigate = useNavigate();
-  
+
   // Graceful redirect: If profile is already complete, don't show the form
   useEffect(() => {
     if (user?.isProfileComplete) {
@@ -54,29 +79,44 @@ const CompleteProfilePage = () => {
   const showAvatarField = user?.isNewUser || !user?.avatar_url?.trim();
 
   /* ─── Form state ─── */
-//Lazy initialize form fields with existing user data (if any) to allow editing before submission
-const [firstName, setFirstName] = useState(() => user?.firstName || "");
-const [lastName, setLastName] = useState(() => user?.lastName || "");
-const [bio, setBio] = useState(() => user?.bio || "");
-const [password, setPassword] = useState("");
-const [showPassword, setShowPassword] = useState(false);
-const [avatar, setAvatar] = useState(null);
-const [loading, setLoading] = useState(false);
-const [errors, setErrors] = useState({});
+  //Lazy initialize form fields with existing user data (if any) to allow editing before submission
+  const [firstName, setFirstName] = useState(() => user?.firstName || "");
+  const [lastName, setLastName] = useState(() => user?.lastName || "");
+  const [bio, setBio] = useState(() => user?.bio || "");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [avatar, setAvatar] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [errors, setErrors] = useState({});
 
-  
   // Pre-fill avatar preview with existing URL, or a DiceBear fallback for Google users without a photo
   const getInitialAvatar = () => {
     if (user?.avatar_url) return user.avatar_url;
     // Only use DiceBear initials for Google users
     if (isGoogleUser || user?.googleId || user?.isGoogleUser) {
-      const seed = encodeURIComponent(`${firstName || user?.firstName || ""} ${lastName || user?.lastName || ""}`.trim() || user?.name || "User");
+      const seed = encodeURIComponent(
+        `${firstName || user?.firstName || ""} ${lastName || user?.lastName || ""}`.trim() ||
+          user?.name ||
+          "User",
+      );
       return `https://api.dicebear.com/8.x/initials/svg?seed=${seed}`;
     }
     return null;
   };
 
-const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
+  const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
+
+  useEffect(() => {
+    if (!avatar) return;
+
+    const objectUrl = URL.createObjectURL(avatar);
+    setAvatarPreview(objectUrl);
+
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [avatar]);
+
   /* ─── Password requirements (Google users only) ─── */
   const passwordRequirements = {
     length: password.length >= 8,
@@ -95,7 +135,10 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
     // Validate file type
     const allowedTypes = ["image/jpeg", "image/png", "image/webp", "image/gif"];
     if (!allowedTypes.includes(file.type)) {
-      setErrors((prev) => ({ ...prev, avatar: "Only JPEG, PNG, WebP, and GIF images are allowed" }));
+      setErrors((prev) => ({
+        ...prev,
+        avatar: "Only JPEG, PNG, WebP, and GIF images are allowed",
+      }));
       return;
     }
 
@@ -106,7 +149,6 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
     }
 
     setAvatar(file);
-    setAvatarPreview(URL.createObjectURL(file));
     setErrors((prev) => ({ ...prev, avatar: null }));
   };
 
@@ -174,13 +216,19 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
             Authorization: `Bearer ${token}`,
           },
           body: formData,
-        }
+        },
       );
 
-      const data = await response.json();
+      const data = await response.json().catch(() => null);
 
       if (!response.ok) {
-        throw new Error(data.message || "Failed to complete profile");
+        throw {
+          response: { status: response.status, data },
+          message: getErrorMessage(
+            { response: { status: response.status, data } },
+            "Failed to complete profile",
+          ),
+        };
       }
 
       // Update auth context with the new user data (preserves token)
@@ -193,7 +241,7 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
       toast.success("Profile completed successfully! 🎉");
       navigate("/dashboard", { replace: true });
     } catch (error) {
-      toast.error(error.message || "Something went wrong");
+      toast.error(getErrorMessage(error, "Something went wrong"));
     } finally {
       setLoading(false);
     }
@@ -208,55 +256,64 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
           : "Add a few more details to personalize your experience."
       }
     >
-      <form onSubmit={handleSubmit} className="space-y-3">
+      <form noValidate onSubmit={handleSubmit} className="space-y-3">
         {/* ─── Dynamic Field: Profile Picture ─── */}
         {showAvatarField && (
           <div className="flex flex-col items-center mb-2">
-          <label
-            htmlFor="avatar-upload"
-            className="relative cursor-pointer group"
-          >
-            <div className="w-20 h-20 rounded-full overflow-hidden border-2 border-dashed border-gray-300 dark:border-gray-600 flex items-center justify-center bg-gray-100 dark:bg-slate-800 transition-all group-hover:border-[#00BEA5] group-hover:shadow-lg group-hover:shadow-teal-500/20">
-              {avatarPreview ? (
-                <img
-                  src={avatarPreview}
-                  alt="Avatar preview"
-                  className="w-full h-full object-cover"
-                  onError={(e) => {
-                    // Only use DiceBear fallback for Google users
-                    if (isGoogleUser || user?.googleId || user?.isGoogleUser) {
-                      const seed = encodeURIComponent(`${firstName || user?.firstName || ""} ${lastName || user?.lastName || ""}`.trim() || user?.name || "User");
-                      e.target.src = `https://api.dicebear.com/8.x/initials/svg?seed=${seed}`;
-                    } else {
-                      // For email users, clear the broken preview so the generic icon shows
-                      setAvatarPreview(null);
-                    }
-                  }}
-                />
-              ) : (
-                <UserIcon className="w-8 h-8 text-gray-400 dark:text-gray-500" />
-              )}
-            </div>
-            {/* Camera overlay */}
-            <div className="absolute bottom-0 right-0 w-7 h-7 rounded-full bg-gradient-to-r from-[#2186df] to-[#02ffbb] flex items-center justify-center shadow-md border-2 border-white dark:border-[#0f172a] group-hover:scale-110 transition-transform">
-              <Camera className="w-3.5 h-3.5 text-white" />
-            </div>
-          </label>
-          <input
-            id="avatar-upload"
-            type="file"
-            accept="image/jpeg,image/png,image/webp,image/gif"
-            onChange={handleAvatarChange}
-            className="hidden"
-          />
-          <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-1.5">
-            Click to upload photo
-          </p>
-          {errors.avatar && (
-            <p className="text-[10px] text-red-500 mt-0.5">{errors.avatar}</p>
-          )}
-        </div>
-      )}
+            <label
+              htmlFor="avatar-upload"
+              className="relative cursor-pointer group focus-within:ring-2"
+            >
+              <div className="w-20 h-20 rounded-full overflow-hidden border-2 border-dashed border-gray-300 dark:border-gray-600 flex items-center justify-center bg-gray-100 dark:bg-slate-800 transition-all group-hover:border-[#00BEA5] group-hover:shadow-lg group-hover:shadow-teal-500/20">
+                {avatarPreview ? (
+                  <img
+                    src={avatarPreview}
+                    alt="Avatar preview"
+                    className="w-full h-full object-cover"
+                    onError={(e) => {
+                      // Only use DiceBear fallback for Google users
+                      if (isGoogleUser || user?.googleId || user?.isGoogleUser) {
+                        const seed = encodeURIComponent(
+                          `${firstName || user?.firstName || ""} ${lastName || user?.lastName || ""}`.trim() ||
+                            user?.name ||
+                            "User",
+                        );
+                        e.target.src = `https://api.dicebear.com/8.x/initials/svg?seed=${seed}`;
+                      } else {
+                        // For email users, clear the broken preview so the generic icon shows
+                        setAvatarPreview(null);
+                      }
+                    }}
+                  />
+                ) : (
+                  <UserIcon className="w-8 h-8 text-gray-400 dark:text-gray-500" />
+                )}
+              </div>
+              {/* Camera overlay */}
+              <div className="absolute bottom-0 right-0 w-7 h-7 rounded-full bg-gradient-to-r from-[#2186df] to-[#02ffbb] flex items-center justify-center shadow-md border-2 border-white dark:border-[#0f172a] group-hover:scale-110 transition-transform">
+                <Camera className="w-3.5 h-3.5 text-white" />
+              </div>
+              <input
+                id="avatar-upload"
+                aria-label="Upload profile photo"
+                aria-invalid={Boolean(errors.avatar)}
+                aria-describedby={errors.avatar ? "avatar-error" : undefined}
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                onChange={handleAvatarChange}
+                className="sr-only"
+              />
+            </label>
+            <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-1.5">
+              Click to upload photo
+            </p>
+            {errors.avatar && (
+              <p role="alert" id="avatar-error" className="text-[10px] text-red-500 mt-0.5">
+                {errors.avatar}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* ─── Dynamic Field: First & Last Name ─── */}
         {showNameFields && (
@@ -264,6 +321,7 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
             <div>
               <FormInput
                 label="First Name"
+                id="complete-first-name"
                 type="text"
                 placeholder="John"
                 value={firstName}
@@ -271,14 +329,14 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
                   setFirstName(e.target.value);
                   setErrors((prev) => ({ ...prev, firstName: null }));
                 }}
+                autoComplete="given-name"
+                error={errors.firstName}
               />
-              {errors.firstName && (
-                <p className="text-[10px] text-red-500 -mt-2 mb-2">{errors.firstName}</p>
-              )}
             </div>
             <div>
               <FormInput
                 label="Last Name"
+                id="complete-last-name"
                 type="text"
                 placeholder="Doe"
                 value={lastName}
@@ -286,10 +344,9 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
                   setLastName(e.target.value);
                   setErrors((prev) => ({ ...prev, lastName: null }));
                 }}
+                autoComplete="family-name"
+                error={errors.lastName}
               />
-              {errors.lastName && (
-                <p className="text-[10px] text-red-500 -mt-2 mb-2">{errors.lastName}</p>
-              )}
             </div>
           </div>
         )}
@@ -297,12 +354,21 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
         {/* ─── Dynamic Field: Password ─── */}
         {showPasswordField && (
           <div className="mb-3 relative">
-            <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
+            <label
+              htmlFor="complete-password"
+              className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5"
+            >
               Create a Password
             </label>
             <div className="relative">
               <input
                 type={showPassword ? "text" : "password"}
+                id="complete-password"
+                autoComplete="new-password"
+                aria-invalid={Boolean(errors.password) || (password.length > 0 && !isPasswordValid)}
+                aria-describedby={
+                  errors.password ? "complete-password-error" : "complete-password-hint"
+                }
                 className="w-full px-3 py-2 rounded-lg bg-gray-50 border border-gray-200 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#00BEA5] focus:border-transparent transition-all dark:bg-[#0f172a] dark:border-gray-700 dark:text-white dark:placeholder-gray-500"
                 placeholder="••••••••••"
                 value={password}
@@ -315,6 +381,8 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
               />
               <button
                 type="button"
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-pressed={showPassword}
                 onClick={() => setShowPassword((prev) => !prev)}
                 className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
               >
@@ -323,7 +391,7 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
             </div>
 
             {/* Password checklist */}
-            <div className="mt-2 grid grid-cols-2 gap-1">
+            <div id="complete-password-hint" className="mt-2 grid grid-cols-2 gap-1">
               <ValidationItem label="8+ Characters" met={passwordRequirements.length} />
               <ValidationItem label="Uppercase" met={passwordRequirements.capital} />
               <ValidationItem label="Lowercase" met={passwordRequirements.lower} />
@@ -331,7 +399,13 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
               <ValidationItem label="Symbol" met={passwordRequirements.symbol} />
             </div>
             {errors.password && (
-              <p className="text-[10px] text-red-500 mt-1">{errors.password}</p>
+              <p
+                id="complete-password-error"
+                role="alert"
+                className="text-[10px] text-red-500 mt-1"
+              >
+                {errors.password}
+              </p>
             )}
           </div>
         )}
@@ -339,10 +413,16 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
         {/* ─── Dynamic Field: Bio ─── */}
         {showBioField && (
           <div className="mb-3">
-            <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
+            <label
+              htmlFor="complete-bio"
+              className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5"
+            >
               Tell us about yourself
             </label>
             <textarea
+              aria-invalid={Boolean(errors.bio)}
+              aria-describedby={errors.bio ? "complete-bio-error" : undefined}
+              id="complete-bio"
               className="w-full px-3 py-2 rounded-lg bg-gray-50 border border-gray-200 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#00BEA5] focus:border-transparent transition-all resize-none dark:bg-[#0f172a] dark:border-gray-700 dark:text-white dark:placeholder-gray-500"
               placeholder="I'm a student passionate about AI and machine learning..."
               rows={3}
@@ -356,7 +436,9 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
             />
             <div className="flex justify-between mt-0.5">
               {errors.bio ? (
-                <p className="text-[10px] text-red-500">{errors.bio}</p>
+                <p id="complete-bio-error" role="alert" className="text-[10px] text-red-500">
+                  {errors.bio}
+                </p>
               ) : (
                 <span />
               )}
@@ -373,10 +455,7 @@ const [avatarPreview, setAvatarPreview] = useState(() => getInitialAvatar());
         >
           {loading ? (
             <span className="flex items-center justify-center gap-2">
-              <svg className="animate-spin h-4 w-4 text-white" viewBox="0 0 24 24">
-                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-              </svg>
+              <LoadingSpinner variant="compact" light label="Completing profile" />
               Saving...
             </span>
           ) : (
