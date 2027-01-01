@@ -20,6 +20,7 @@ import Modal from "./common/Modal";
 import LoadingSpinner from "./common/LoadingSpinner";
 import {
   fetchNotifications,
+  fetchUnreadCount,
   markAsReadApi,
   markAllAsReadApi,
   clearAllNotificationsApi,
@@ -63,6 +64,12 @@ const Header = () => {
 
   // Notifications State
   const [notifications, setNotifications] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [notificationFilter, setNotificationFilter] = useState("all");
+  const [currentPage, setCurrentPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [notificationError, setNotificationError] = useState("");
 
   // Relative Time Formatter helper
   const formatRelativeTime = (dateString) => {
@@ -77,21 +84,63 @@ const Header = () => {
   };
   const loadNotifications = useCallback(async () => {
     if (!user) return;
+
     try {
       setLoading(true);
-      const data = await fetchNotifications();
-      // Format the date for the UI
-      const formattedData = data.map((n) => ({
+      setNotificationError("");
+
+      const data = await fetchNotifications({
+        filter: notificationFilter,
+        page: 1,
+        limit: 10,
+      });
+
+      const formattedData = data.notifications.map((n) => ({
         ...n,
         time: formatRelativeTime(n.createdAt),
       }));
+
       setNotifications(formattedData);
+      setCurrentPage(data.currentPage);
+      setTotalPages(data.totalPages);
+
+      const count = await fetchUnreadCount();
+      setUnreadCount(count);
     } catch (error) {
       console.error("Failed to load notifications:", error);
+      setNotificationError("Unable to load notifications. Please try again.");
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [user, notificationFilter]);
+
+  const loadMoreNotifications = async () => {
+    if (loadingMore || currentPage >= totalPages) return;
+
+    try {
+      setLoadingMore(true);
+
+      const data = await fetchNotifications({
+        filter: notificationFilter,
+        page: currentPage + 1,
+        limit: 10,
+      });
+
+      const formattedData = data.notifications.map((n) => ({
+        ...n,
+        time: formatRelativeTime(n.createdAt),
+      }));
+
+      setNotifications((prev) => [...prev, ...formattedData]);
+      setCurrentPage(data.currentPage);
+      setTotalPages(data.totalPages);
+    } catch (error) {
+      console.error("Failed to load more notifications:", error);
+      toast.error("Unable to load more notifications");
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     loadNotifications();
@@ -112,7 +161,7 @@ const Header = () => {
 
   // Fetch Notifications
 
-  const unreadCount = notifications.filter((n) => n.unread).length;
+
 
   // ReferenceError se bachne ke liye displayName ko sabse upar define karein
   const displayName = user?.name || user?.email?.split("@")[0] || "User";
@@ -160,10 +209,10 @@ const Header = () => {
   const markAllRead = async () => {
     try {
       await markAllAsReadApi();
-      setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
+      await loadNotifications();
       toast.success("Marked all as read");
     } catch (error) {
-      console.log(error);
+      console.error(error);
       toast.error("Failed to mark all as read");
     }
   };
@@ -171,15 +220,17 @@ const Header = () => {
   const markAsRead = async (id) => {
     try {
       await markAsReadApi(id);
-      setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, unread: false } : n)));
+      await loadNotifications();
     } catch (error) {
       console.error("Failed to mark notification as read:", error);
+      toast.error("Failed to mark notification as read");
     }
   };
 
   const clearAll = async () => {
     try {
       await clearAllNotificationsApi();
+      setUnreadCount(0);
       setNotifications([]);
       toast.success("Notifications cleared");
     } catch (error) {
@@ -195,287 +246,335 @@ const Header = () => {
       >
         <div className="flex items-center justify-between w-full gap-4">
           {/* Mobile Menu & Search */}
-          <div className="flex items-center space-x-2 sm:space-x-4 flex-1">
-            <button
-              className="lg:hidden p-2 rounded-xl bg-card border border-border hover:bg-canvas-alt transition-all"
-              onClick={() => setSidebarOpen(!sidebarOpen)}
-            >
-              {sidebarOpen ? (
-                <X className="w-5 h-5 text-muted" />
-              ) : (
-                <Menu className="w-5 h-5 text-muted" />
-              )}
-            </button>
+        <div className="flex items-center space-x-2 sm:space-x-4 flex-1">
+          <button
+            className="lg:hidden p-2 rounded-xl bg-card border border-border hover:bg-canvas-alt transition-all"
+            onClick={() => setSidebarOpen(!sidebarOpen)}
+          >
+            {sidebarOpen ? (
+              <X className="w-5 h-5 text-muted" />
+            ) : (
+              <Menu className="w-5 h-5 text-muted" />
+            )}
+          </button>
 
-            {/* Command Palette Trigger */}
-            <button
-              type="button"
-              ref={commandPaletteTriggerRef}
-              onClick={() => setCommandPaletteOpen(true)}
-              aria-label="Open command palette"
-              className="relative hidden w-full max-w-lg md:flex items-center gap-3 rounded-2xl border border-border/80 bg-canvas-alt/50 px-3.5 py-2.5 text-left shadow-sm transition-all hover:border-[#2f5cc4]/50 hover:bg-canvas-alt focus:outline-none focus:ring-2 focus:ring-[#2f5cc4]/30"
-            >
-              <Search className="h-[18px] w-[18px] text-muted-foreground opacity-70" />
-              <span className="flex-1 text-sm text-muted-foreground">
-                Search pages and commands...
-              </span>
-              <kbd className="rounded-md border border-border bg-card px-2 py-1 text-xs text-muted-foreground">
-                Ctrl K
-              </kbd>
-            </button>
-          </div>
+          {/* Command Palette Trigger */}
+          <button
+            type="button"
+            ref={commandPaletteTriggerRef}
+            onClick={() => setCommandPaletteOpen(true)}
+            aria-label="Open command palette"
+            className="relative hidden w-full max-w-lg md:flex items-center gap-3 rounded-2xl border border-border/80 bg-canvas-alt/50 px-3.5 py-2.5 text-left shadow-sm transition-all hover:border-[#2f5cc4]/50 hover:bg-canvas-alt focus:outline-none focus:ring-2 focus:ring-[#2f5cc4]/30"
+          >
+            <Search className="h-[18px] w-[18px] text-muted-foreground opacity-70" />
+            <span className="flex-1 text-sm text-muted-foreground">
+              Search pages and commands...
+            </span>
+            <kbd className="rounded-md border border-border bg-card px-2 py-1 text-xs text-muted-foreground">
+              Ctrl K
+            </kbd>
+          </button>
+        </div>
 
-          {/* Action Buttons & Profile */}
-          <div className="flex items-center space-x-1.5 sm:space-x-3">
-            {isAuthenticated && (
-              <div className="relative" ref={notificationRef}>
-                <button
-                  onClick={() => setNotifOpen(!notifOpen)}
-                  className="header-action-button group relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl border border-border bg-card text-muted shadow-sm transition-colors hover:border-[#3867D6]/50 hover:bg-[#3867D6]/10 hover:text-[#3867D6] focus:outline-none focus:ring-4 focus:ring-[#3867D6]/10"
-                >
-                  <Bell className="w-5 h-5 group-hover:rotate-12 transition-transform" />
-                  {unreadCount > 0 && (
-                    <span className="absolute top-0 right-0 translate-x-1/4 -translate-y-1/4 min-w-[18px] h-[18px] px-1 bg-red-500 rounded-full border-2 border-card flex items-center justify-center text-[10px] font-black text-white animate-in zoom-in duration-300">
-                      {unreadCount}
-                    </span>
-                  )}
-                </button>
+        {/* Action Buttons & Profile */}
+        <div className="flex items-center space-x-1.5 sm:space-x-3">
+          {isAuthenticated && (
+            <div className="relative" ref={notificationRef}>
+              <button
+                onClick={() => setNotifOpen(!notifOpen)}
+                className="header-action-button group relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl border border-border bg-card text-muted shadow-sm transition-colors hover:border-[#3867D6]/50 hover:bg-[#3867D6]/10 hover:text-[#3867D6] focus:outline-none focus:ring-4 focus:ring-[#3867D6]/10"
+              >
+                <Bell className="w-5 h-5 group-hover:rotate-12 transition-transform" />
+                {unreadCount > 0 && (
+                  <span className="absolute top-0 right-0 translate-x-1/4 -translate-y-1/4 min-w-[18px] h-[18px] px-1 bg-red-500 rounded-full border-2 border-card flex items-center justify-center text-[10px] font-black text-white animate-in zoom-in duration-300">
+                    {unreadCount}
+                  </span>
+                )}
+              </button>
 
-                {notifOpen && (
-                  <div className="fixed md:absolute left-4 right-4 top-16 md:left-auto md:right-0 md:top-auto md:mt-4 md:w-96 bg-card border border-border/50 rounded-[2rem] shadow-[0_20px_50px_rgba(0,0,0,0.2)] z-[110] overflow-hidden animate-in fade-in zoom-in slide-in-from-top-4 duration-300">
-                    <div className="p-6 bg-gradient-to-br from-[#3867D6]/12 via-[#3867D6]/5 to-transparent border-b border-border/50 flex items-center justify-between">
-                      <div>
-                        <h4 className="text-sm font-black text-main uppercase">Notifications</h4>
-                        <p className="text-[10px] text-muted font-bold uppercase tracking-widest mt-0.5">
-                          {unreadCount > 0
-                            ? `You have ${unreadCount} unread messages`
-                            : "All caught up!"}
-                        </p>
-                      </div>
-                      <div className="flex flex-col items-end gap-1">
-                        <button
-                          onClick={markAllRead}
-                          disabled={unreadCount === 0}
-                          className={`text-[10px] font-black uppercase tracking-wider transition-colors
-                  ${
-                    unreadCount === 0
-                      ? "text-gray-400 cursor-not-allowed opacity-50"
-                      : "text-[#3867D6] dark:text-[#7FA7FF] hover:text-[#315BC0]"
-                  }`}
-                        >
-                          Mark all read
-                        </button>
-
-                        {notifications.length > 0 && (
-                          <button
-                            onClick={clearAll}
-                            className="text-[10px] font-black text-red-500 hover:text-red-600 transition-colors uppercase tracking-wider"
-                          >
-                            Clear All
-                          </button>
-                        )}
-                      </div>
+              {notifOpen && (
+                <div className="fixed md:absolute left-4 right-4 top-16 md:left-auto md:right-0 md:top-auto md:mt-4 md:w-96 bg-card border border-border/50 rounded-[2rem] shadow-[0_20px_50px_rgba(0,0,0,0.2)] z-[110] overflow-hidden animate-in fade-in zoom-in slide-in-from-top-4 duration-300">
+                  {/* Notification Header */}
+                  <div className="p-6 bg-gradient-to-br from-[#3867D6]/12 via-[#3867D6]/5 to-transparent border-b border-border/50 flex items-center justify-between">
+                    <div>
+                      <h4 className="text-sm font-black text-main uppercase">Notifications</h4>
+                      <p className="text-[10px] text-muted font-bold uppercase tracking-widest mt-0.5">
+                        {unreadCount > 0
+                          ? `You have ${unreadCount} unread messages`
+                          : "All caught up!"}
+                      </p>
                     </div>
-
-                    <div className="max-h-[350px] overflow-y-auto custom-scrollbar">
-                      {loading ? (
-                        <div className="p-12 text-center">
-                          <LoadingSpinner
-                            variant="compact"
-                            label="Updating notifications"
-                            className="mb-4"
-                          />
-                          <p className="text-xs text-muted">Updating yours...</p>
-                        </div>
-                      ) : notifications.length > 0 ? (
-                        notifications.map((notif) => (
-                          <NotificationItem
-                            key={notif.id}
-                            notification={notif}
-                            onClick={(n) => {
-                              markAsRead(n.id);
-                            }}
-                          />
-                        ))
-                      ) : (
-                        <div className="p-12 text-center">
-                          <div className="w-16 h-16 bg-canvas rounded-3xl flex items-center justify-center mx-auto mb-4 border border-border/50">
-                            <Bell className="w-8 h-8 text-muted/30" />
-                          </div>
-                          <p className="text-sm font-bold text-main">No Notifications</p>
-                          <p className="text-xs text-muted mt-1">Check back later for updates.</p>
-                        </div>
+                    <div className="flex flex-col items-end gap-1">
+                      <button
+                        onClick={markAllRead}
+                        disabled={unreadCount === 0}
+                        className={`text-[10px] font-black uppercase tracking-wider transition-colors ${
+                          unreadCount === 0
+                            ? "text-gray-400 cursor-not-allowed opacity-50"
+                            : "text-[#3867D6] dark:text-[#7FA7FF] hover:text-[#315BC0]"
+                        }`}
+                      >
+                        Mark all read
+                      </button>
+                      {notifications.length > 0 && (
+                        <button
+                          onClick={clearAll}
+                          className="text-[10px] font-black text-red-500 hover:text-red-600 transition-colors uppercase tracking-wider"
+                        >
+                          Clear All
+                        </button>
                       )}
                     </div>
                   </div>
-                )}
-              </div>
-            )}
 
-            <div className="header-action-button [&>button]:flex [&>button]:h-10 [&>button]:w-10 [&>button]:items-center [&>button]:justify-center [&>button]:rounded-xl [&>button]:border [&>button]:border-border [&>button]:bg-card [&>button]:text-muted [&>button]:shadow-sm [&>button]:transition-colors [&>button:hover]:border-[#3867D6]/50 [&>button:hover]:bg-[#3867D6]/10 [&>button:hover]:text-[#3867D6] [&>button:focus]:outline-none [&>button:focus]:ring-4 [&>button:focus]:ring-[#3867D6]/10">
-              <ThemeToggle />
-            </div>
-
-            {/* PROFILE DROPDOWN SECTION */}
-            {isAuthenticated ? (
-              <div className="relative" ref={dropdownRef}>
-                <button
-                  onClick={toggleDropdown}
-                  className={`ml-1 flex min-h-12 items-center gap-3 rounded-xl border bg-card px-3.5 py-1.5 shadow-sm transition-colors ${dropdownOpen ? "border-[#3867D6]/45 bg-[#3867D6]/10" : "border-border hover:border-[#3867D6]/35 hover:bg-[#3867D6]/5"}`}
-                >
-                  <div className="relative">
-                    <img
-                      src={
-                        user?.avatar_url ||
-                        `https://api.dicebear.com/8.x/initials/svg?seed=${encodeURIComponent(
-                          `${user?.firstName || ""} ${user?.lastName || ""}`.trim() ||
-                            user?.name ||
-                            displayName,
-                        )}&backgroundColor=3b82f6&textColor=ffffff`
-                      }
-                      className="w-9 h-9 rounded-full object-cover"
-                      alt="Avatar"
-                      onError={(e) => {
-                        const seed = encodeURIComponent(
-                          `${user?.firstName || ""} ${user?.lastName || ""}`.trim() ||
-                            user?.name ||
-                            displayName,
-                        );
-                        e.target.src = `https://api.dicebear.com/8.x/initials/svg?seed=${seed}&backgroundColor=3b82f6&textColor=ffffff`;
-                      }}
-                    />
-                    <div className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-green-500 border-2 border-card rounded-full" />
-                  </div>
-
-                  {/* Name + Role */}
-                  <div className="hidden lg:flex flex-col text-left">
-                    <span className="text-sm font-bold text-main leading-tight">{displayName}</span>
-                    <span className="text-xs text-muted leading-tight mt-0.5">
-                      {user?.role || "BTech CSE"}
-                    </span>
-                  </div>
-
-                  {/* Dropdown arrow */}
-                  <ChevronDown
-                    className={`w-4 h-4 text-muted transition-transform ${
-                      dropdownOpen ? "rotate-180" : ""
-                    }`}
-                  />
-                </button>
-
-                {dropdownOpen && (
-                  <div className="absolute right-0 mt-2 w-[calc(100vw-2rem)] max-w-72 overflow-hidden rounded-2xl border border-border bg-card shadow-[0_18px_50px_rgba(15,23,42,0.18)] z-[110] animate-in fade-in zoom-in-95 slide-in-from-top-2 duration-200">
-                    <div className="border-b border-border bg-gradient-to-br from-blue-500/10 to-transparent p-4">
-                      <div className="flex items-center gap-3">
-                        <img
-                          src={
-                            user?.avatar_url ||
-                            `https://api.dicebear.com/8.x/initials/svg?seed=${encodeURIComponent(
-                              `${user?.firstName || ""} ${user?.lastName || ""}`.trim() ||
-                                user?.name ||
-                                displayName,
-                            )}&backgroundColor=3b82f6&textColor=ffffff`
-                          }
-                          className="h-11 w-11 rounded-full border border-border object-cover shadow-sm"
-                          alt="User"
-                          onError={(e) => {
-                            const seed = encodeURIComponent(
-                              `${user?.firstName || ""} ${user?.lastName || ""}`.trim() ||
-                                user?.name ||
-                                displayName,
-                            );
-                            e.target.src = `https://api.dicebear.com/8.x/initials/svg?seed=${seed}&backgroundColor=3b82f6&textColor=ffffff`;
-                          }}
-                        />
-                        <div className="min-w-0">
-                          <h4 className="truncate text-sm font-bold text-main">
-                            {user?.name || displayName}
-                          </h4>
-                          <p className="mt-0.5 truncate text-xs text-muted">
-                            {user?.role || "STUDENT"}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-blue-500/10 px-2.5 py-1 text-[10px] font-semibold text-blue-600 dark:text-blue-300">
-                        <ShieldCheck className="w-3 h-3" /> <span>Verified Profile</span>
-                      </div>
-                    </div>
-
-                    <div className="p-2 text-left">
-                      <Link
-                        to="/settings"
-                        onClick={() => setDropdownOpen(false)}
-                        className="group flex w-full items-center rounded-xl px-3 py-2.5 text-sm font-semibold text-main transition-colors hover:bg-blue-500/10 hover:text-blue-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3867D6] dark:hover:text-blue-300"
-                      >
-                        <User
-                          className="mr-3 w-4 h-4 group-hover:scale-110 transition-transform"
-                          aria-hidden="true"
-                        />{" "}
-                        {t("nav.profile")}
-                      </Link>
-                      <Link
-                        to="/settings"
-                        onClick={() => setDropdownOpen(false)}
-                        className="group mt-1 flex w-full items-center rounded-xl px-3 py-2.5 text-sm font-semibold text-main transition-colors hover:bg-blue-500/10 hover:text-blue-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3867D6] dark:hover:text-blue-300"
-                      >
-                        <Settings
-                          className="mr-3 w-4 h-4 group-hover:rotate-45 transition-transform"
-                          aria-hidden="true"
-                        />{" "}
-                        {t("nav.settings")}
-                      </Link>
-
-                      <div className="my-2 border-t border-border/50 mx-2" />
-
+                  {/* Notification Filters */}
+                  <div className="flex gap-2 px-4 py-3 border-b border-border/50">
+                    {["all", "unread", "read"].map((filter) => (
                       <button
-                        onClick={handleLogout}
-                        className="group flex w-full items-center rounded-xl px-3 py-2.5 text-sm font-semibold text-red-500 transition-colors hover:bg-red-500/10"
+                        key={filter}
+                        onClick={() => setNotificationFilter(filter)}
+                        className={`flex-1 rounded-lg px-3 py-2 text-xs font-bold capitalize transition-colors ${
+                          notificationFilter === filter
+                            ? "bg-[#3867D6] text-white"
+                            : "bg-canvas-alt text-muted hover:text-main"
+                        }`}
                       >
-                        <LogOut className="mr-3 w-4 h-4 group-hover:translate-x-1 transition-transform" />{" "}
-                        {t("auth.logout")}
+                        {filter}
                       </button>
+                    ))}
+                  </div>
+
+                  {/* Notification List */}
+                  <div className="max-h-[350px] overflow-y-auto custom-scrollbar">
+                    {loading ? (
+                      <div className="p-12 text-center">
+                        <LoadingSpinner
+                          variant="compact"
+                          label="Updating notifications"
+                          className="mb-4"
+                        />
+                        <p className="text-xs text-muted">Updating yours...</p>
+                      </div>
+                    ) : notificationError ? (
+                      <div className="p-6 text-center">
+                        <p className="text-sm text-red-500">{notificationError}</p>
+                        <button
+                          type="button"
+                          onClick={loadNotifications}
+                          className="mt-3 rounded-lg bg-[#3867D6] px-4 py-2 text-xs font-bold text-white"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    ) : notifications.length > 0 ? (
+                      notifications.map((notif) => (
+                        <NotificationItem
+                          key={notif.id}
+                          notification={notif}
+                          onClick={(n) => markAsRead(n.id)}
+                        />
+                      ))
+                    ) : (
+                      <div className="p-12 text-center">
+                        <div className="w-16 h-16 bg-canvas rounded-3xl flex items-center justify-center mx-auto mb-4 border border-border/50">
+                          <Bell className="w-8 h-8 text-muted/30" />
+                        </div>
+                        <p className="text-sm font-bold text-main">
+                          {notificationFilter === "unread"
+                            ? "No unread notifications"
+                            : notificationFilter === "read"
+                              ? "No read notifications"
+                              : "No notifications"}
+                        </p>
+                        <p className="text-xs text-muted mt-1">
+                          {notificationFilter === "unread"
+                            ? "You're all caught up!"
+                            : notificationFilter === "read"
+                              ? "Notifications you read will appear here."
+                              : "Check back later for updates."}
+                        </p>
+                      </div>
+                    )}
+
+                    {!loading && !notificationError && currentPage < totalPages && (
+                      <button
+                        type="button"
+                        onClick={loadMoreNotifications}
+                        disabled={loadingMore}
+                        className="w-full border-t border-border/50 px-4 py-3 text-xs font-bold text-[#3867D6] hover:bg-canvas-alt disabled:opacity-50"
+                      >
+                        {loadingMore ? "Loading..." : "Load More"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="header-action-button [&>button]:flex [&>button]:h-10 [&>button]:w-10 [&>button]:items-center [&>button]:justify-center [&>button]:rounded-xl [&>button]:border [&>button]:border-border [&>button]:bg-card [&>button]:text-muted [&>button]:shadow-sm [&>button]:transition-colors [&>button:hover]:border-[#3867D6]/50 [&>button:hover]:bg-[#3867D6]/10 [&>button:hover]:text-[#3867D6] [&>button:focus]:outline-none [&>button:focus]:ring-4 [&>button:focus]:ring-[#3867D6]/10">
+            <ThemeToggle />
+          </div>
+
+          {/* PROFILE DROPDOWN SECTION */}
+          {isAuthenticated ? (
+            <div className="relative" ref={dropdownRef}>
+              <button
+                onClick={toggleDropdown}
+                className={`ml-1 flex min-h-12 items-center gap-3 rounded-xl border bg-card px-3.5 py-1.5 shadow-sm transition-colors ${dropdownOpen ? "border-[#3867D6]/45 bg-[#3867D6]/10" : "border-border hover:border-[#3867D6]/35 hover:bg-[#3867D6]/5"}`}
+              >
+                <div className="relative">
+                  <img
+                    src={
+                      user?.avatar_url ||
+                      `https://api.dicebear.com/8.x/initials/svg?seed=${encodeURIComponent(
+                        `${user?.firstName || ""} ${user?.lastName || ""}`.trim() ||
+                        user?.name ||
+                        displayName,
+                      )}&backgroundColor=3b82f6&textColor=ffffff`
+                    }
+                    className="w-9 h-9 rounded-full object-cover"
+                    alt="Avatar"
+                    onError={(e) => {
+                      const seed = encodeURIComponent(
+                        `${user?.firstName || ""} ${user?.lastName || ""}`.trim() ||
+                        user?.name ||
+                        displayName,
+                      );
+                      e.target.src = `https://api.dicebear.com/8.x/initials/svg?seed=${seed}&backgroundColor=3b82f6&textColor=ffffff`;
+                    }}
+                  />
+                  <div className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-green-500 border-2 border-card rounded-full" />
+                </div>
+
+                {/* Name + Role */}
+                <div className="hidden lg:flex flex-col text-left">
+                  <span className="text-sm font-bold text-main leading-tight">{displayName}</span>
+                  <span className="text-xs text-muted leading-tight mt-0.5">
+                    {user?.role || "BTech CSE"}
+                  </span>
+                </div>
+
+                {/* Dropdown arrow */}
+                <ChevronDown
+                  className={`w-4 h-4 text-muted transition-transform ${dropdownOpen ? "rotate-180" : ""
+                    }`}
+                />
+              </button>
+
+              {dropdownOpen && (
+                <div className="absolute right-0 mt-2 w-[calc(100vw-2rem)] max-w-72 overflow-hidden rounded-2xl border border-border bg-card shadow-[0_18px_50px_rgba(15,23,42,0.18)] z-[110] animate-in fade-in zoom-in-95 slide-in-from-top-2 duration-200">
+                  <div className="border-b border-border bg-gradient-to-br from-blue-500/10 to-transparent p-4">
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={
+                          user?.avatar_url ||
+                          `https://api.dicebear.com/8.x/initials/svg?seed=${encodeURIComponent(
+                            `${user?.firstName || ""} ${user?.lastName || ""}`.trim() ||
+                            user?.name ||
+                            displayName,
+                          )}&backgroundColor=3b82f6&textColor=ffffff`
+                        }
+                        className="h-11 w-11 rounded-full border border-border object-cover shadow-sm"
+                        alt="User"
+                        onError={(e) => {
+                          const seed = encodeURIComponent(
+                            `${user?.firstName || ""} ${user?.lastName || ""}`.trim() ||
+                            user?.name ||
+                            displayName,
+                          );
+                          e.target.src = `https://api.dicebear.com/8.x/initials/svg?seed=${seed}&backgroundColor=3b82f6&textColor=ffffff`;
+                        }}
+                      />
+                      <div className="min-w-0">
+                        <h4 className="truncate text-sm font-bold text-main">
+                          {user?.name || displayName}
+                        </h4>
+                        <p className="mt-0.5 truncate text-xs text-muted">
+                          {user?.role || "STUDENT"}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-blue-500/10 px-2.5 py-1 text-[10px] font-semibold text-blue-600 dark:text-blue-300">
+                      <ShieldCheck className="w-3 h-3" /> <span>Verified Profile</span>
                     </div>
                   </div>
-                )}
-              </div>
-            ) : null}
-          </div>
+
+                  <div className="p-2 text-left">
+                    <Link
+                      to="/settings"
+                      onClick={() => setDropdownOpen(false)}
+                      className="group flex w-full items-center rounded-xl px-3 py-2.5 text-sm font-semibold text-main transition-colors hover:bg-blue-500/10 hover:text-blue-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3867D6] dark:hover:text-blue-300"
+                    >
+                      <User
+                        className="mr-3 w-4 h-4 group-hover:scale-110 transition-transform"
+                        aria-hidden="true"
+                      />{" "}
+                      {t("nav.profile")}
+                    </Link>
+                    <Link
+                      to="/settings"
+                      onClick={() => setDropdownOpen(false)}
+                      className="group mt-1 flex w-full items-center rounded-xl px-3 py-2.5 text-sm font-semibold text-main transition-colors hover:bg-blue-500/10 hover:text-blue-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3867D6] dark:hover:text-blue-300"
+                    >
+                      <Settings
+                        className="mr-3 w-4 h-4 group-hover:rotate-45 transition-transform"
+                        aria-hidden="true"
+                      />{" "}
+                      {t("nav.settings")}
+                    </Link>
+
+                    <div className="my-2 border-t border-border/50 mx-2" />
+
+                    <button
+                      onClick={handleLogout}
+                      className="group flex w-full items-center rounded-xl px-3 py-2.5 text-sm font-semibold text-red-500 transition-colors hover:bg-red-500/10"
+                    >
+                      <LogOut className="mr-3 w-4 h-4 group-hover:translate-x-1 transition-transform" />{" "}
+                      {t("auth.logout")}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
         </div>
       </header>
       <CommandPalette open={commandPaletteOpen} onClose={() => setCommandPaletteOpen(false)} />
       {showLogoutConfirm && (
-        <Modal
-          open={showLogoutConfirm}
-          onClose={() => setShowLogoutConfirm(false)}
-          labelledBy="logout-confirm-title"
-          className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm ui-overlay-motion"
-        >
-          <div className="bg-card border border-border/50 rounded-[2rem] shadow-2xl p-6 sm:p-8 w-[90%] max-w-sm text-center">
-            <LogOut className="w-10 h-10 text-red-500 mx-auto mb-4" />
-            <h3
-              id="logout-confirm-title"
-              className="text-sm font-black uppercase tracking-tight text-main mb-2"
+      <Modal
+        open={showLogoutConfirm}
+        onClose={() => setShowLogoutConfirm(false)}
+        labelledBy="logout-confirm-title"
+        className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm ui-overlay-motion"
+      >
+        <div className="bg-card border border-border/50 rounded-[2rem] shadow-2xl p-6 sm:p-8 w-[90%] max-w-sm text-center">
+          <LogOut className="w-10 h-10 text-red-500 mx-auto mb-4" />
+          <h3
+            id="logout-confirm-title"
+            className="text-sm font-black uppercase tracking-tight text-main mb-2"
+          >
+            Logout
+          </h3>
+          <p className="text-xs text-muted mb-6">Are you sure you want to logout?</p>
+          <div className="flex gap-3">
+            <button
+              onClick={() => setShowLogoutConfirm(false)}
+              className="flex-1 py-3 rounded-[1.2rem] text-[10px] font-black uppercase tracking-widest border border-border hover:bg-canvas-alt transition-all"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={confirmLogout}
+              className="flex-1 py-3 rounded-[1.2rem] text-[10px] font-black uppercase tracking-widest bg-red-500 text-white hover:bg-red-600 transition-all"
             >
               Logout
-            </h3>
-            <p className="text-xs text-muted mb-6">Are you sure you want to logout?</p>
-            <div className="flex gap-3">
-              <button
-                onClick={() => setShowLogoutConfirm(false)}
-                className="flex-1 py-3 rounded-[1.2rem] text-[10px] font-black uppercase tracking-widest border border-border hover:bg-canvas-alt transition-all"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={confirmLogout}
-                className="flex-1 py-3 rounded-[1.2rem] text-[10px] font-black uppercase tracking-widest bg-red-500 text-white hover:bg-red-600 transition-all"
-              >
-                Logout
-              </button>
-            </div>
+            </button>
           </div>
-        </Modal>
+        </div>
+      </Modal>
       )}
     </>
   );

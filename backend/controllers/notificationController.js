@@ -24,15 +24,48 @@ export const getUnreadCount = async (req, res, _next) => {
 
 export const getNotifications = async (req, res, _next) => {
   try {
-    const notifications = await Notification.findAll({
-      where: { userId: req.user.id },
-      order: [["createdAt", "DESC"]],
-      limit: 50,
-    });
+    const filter = req.query.filter || "all";
+    const pageNum = Number.parseInt(req.query.page, 10) || 1;
+    const limitNum = Number.parseInt(req.query.limit, 10) || 10;
 
-    res.status(200).json(notifications);
+    const sanitizedPage = Math.max(1, pageNum);
+    const sanitizedLimit = Math.min(50, Math.max(1, limitNum));
+    const offset = (sanitizedPage - 1) * sanitizedLimit;
+
+    const where = { userId: req.user.id };
+
+    if (filter === "read") {
+      where.unread = false;
+    } else if (filter === "unread") {
+      where.unread = true;
+    } else if (filter !== "all") {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid notification filter",
+      });
+    }
+
+    const { count, rows: notifications } =
+      await Notification.findAndCountAll({
+        where,
+        order: [["createdAt", "DESC"]],
+        limit: sanitizedLimit,
+        offset,
+      });
+
+    res.set("X-Total-Count", count);
+    res.set("X-Page", sanitizedPage);
+    res.set("X-Limit", sanitizedLimit);
+    res.set("X-Pages", Math.ceil(count / sanitizedLimit));
+
+    return res.status(200).json(notifications);
   } catch (error) {
-    return sendServerError(req, res, error, "notificationController.getNotifications");
+    return sendServerError(
+      req,
+      res,
+      error,
+      "notificationController.getNotifications",
+    );
   }
 };
 
